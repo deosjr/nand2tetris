@@ -604,3 +604,27 @@ func (s *Stack4x12) ClockTick() {
 	s.SC2.ClockTick()
 	s.SC3.ClockTick()
 }
+
+// Pointer returns the index (0..3) of the stack register currently
+// selected as the program counter.
+func (s *Stack4x12) Pointer() int {
+	p := 0
+	if s.q0 {
+		p |= 1
+	}
+	if s.q1 {
+		p |= 2
+	}
+	return p
+}
+
+// Entries returns the four stack registers in order PC, SC1, SC2, SC3.
+func (s *Stack4x12) Entries() [4]uint16 {
+	return [4]uint16{s.PC.Out(), s.SC1.Out(), s.SC2.Out(), s.SC3.Out()}
+}
+
+// Current returns the value of the selected program counter, regardless
+// of whether the stack is currently emitting onto the bus.
+func (s *Stack4x12) Current() uint16 {
+	return s.Entries()[s.Pointer()]
+}

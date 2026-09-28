@@ -1,0 +1,206 @@
+{{define "page"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SAP3 debugger</title>
+<script src="/static/htmx.min.js"></script>
+<style>
+  :root { --bg:#f6f4ee; --fg:#1f1f1f; --muted:#7a7568; --line:#d9d4c7; --panel:#fffdf8;
+          --code:#dbe8ff; --rstack:#ffe2c2; --dstack:#d6f5d6; --sysvar:#f3d9ff; --boot:#e6e6e6;
+          --changed:#ffd54a; --pc:#ff5a36; --bp:#c62828; --ok:#2e7d32; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:13px/1.35 ui-monospace,Menlo,Consolas,monospace; }
+  header { display:flex; flex-wrap:wrap; gap:.5rem 1rem; align-items:center; padding:.6rem 1rem; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:2; }
+  header h1 { font-size:14px; margin:0 1rem 0 0; }
+  button { font:inherit; padding:.25rem .6rem; border:1px solid var(--line); background:#fff; border-radius:4px; cursor:pointer; }
+  button:hover { background:#f0ede4; }
+  button kbd { color:var(--muted); font-size:11px; margin-left:.3rem; }
+  .status { margin-left:auto; color:var(--muted); }
+  .status b { color:var(--fg); }
+  .halted { color:var(--bp); font-weight:bold; }
+  .running { color:var(--ok); font-weight:bold; }
+  main { display:grid; grid-template-columns: 300px minmax(480px,1fr) 600px; gap:.8rem; padding:.8rem 1rem; min-width:1400px; }
+  body { overflow-x:auto; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:.5rem .7rem; overflow:auto; }
+  section h2 { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 .4rem; }
+  .col { display:flex; flex-direction:column; gap:.8rem; min-width:0; }
+  table { border-collapse:collapse; width:100%; }
+  td, th { padding:.1rem .35rem; text-align:left; vertical-align:top; white-space:nowrap; }
+  th { color:var(--muted); font-weight:normal; }
+  .num { text-align:right; }
+  .muted { color:var(--muted); }
+  .role { color:#5a3fc0; font-weight:bold; }
+  .cur { background:#fff0d6; }
+  .con span { display:inline-block; padding:0 .35rem; margin:.1rem .15rem 0 0; border-radius:3px; background:#e8f0ff; border:1px solid #c5d4f5; }
+  .tstate span { display:inline-block; width:1.6rem; text-align:center; border:1px solid var(--line); border-radius:3px; margin-right:.15rem; color:var(--muted); }
+  .tstate span.on { background:var(--pc); color:#fff; border-color:var(--pc); }
+  /* listing */
+  .listing tr.current td { background:#fff0d6; }
+  .listing tr.current td.addr { color:var(--pc); font-weight:bold; }
+  .listing td.bp { width:1rem; cursor:pointer; color:var(--line); }
+  .listing td.bp.on { color:var(--bp); }
+  .listing td.label { color:#5a3fc0; }
+  .listing td.comment { color:var(--muted); white-space:nowrap; }
+  .listing { width:auto; }
+  .listing td.text { white-space:pre; }
+  /* memory */
+  .pages button { padding:.1rem .45rem; }
+  .pages button.on { background:var(--fg); color:#fff; border-color:var(--fg); }
+  .mem { font-size:11.5px; }
+  .mem td { padding:.05rem .2rem; text-align:right; border:1px solid transparent; }
+  .mem td.rowhdr { color:var(--muted); text-align:left; }
+  .mem td.code { background:var(--code); }
+  .mem td.rstack { background:var(--rstack); }
+  .mem td.dstack { background:var(--dstack); }
+  .mem td.sysvar { background:var(--sysvar); }
+  .mem td.boot { background:var(--boot); }
+  .mem td.changed { outline:2px solid var(--changed); outline-offset:-2px; font-weight:bold; }
+  .mem td.marked { border-color:var(--pc); }
+  .mem td .mark { display:block; font-size:9px; color:var(--pc); text-align:left; line-height:1; }
+  .legend span { display:inline-block; padding:0 .4rem; margin-right:.4rem; border-radius:3px; }
+  /* stacks */
+  .stack td.top { font-weight:bold; }
+  .tape { white-space:pre-wrap; word-break:break-all; }
+  .tape .done { background:#e0dcd0; color:var(--muted); }
+  .tape .todo { background:#fff; }
+  form.inline { display:flex; gap:.4rem; margin-top:.4rem; }
+  form.inline input { flex:1; font:inherit; padding:.2rem .4rem; border:1px solid var(--line); border-radius:4px; }
+  .dict td.imm { color:var(--bp); }
+</style>
+</head>
+<body>
+{{template "machine" .}}
+</body>
+</html>{{end}}
+
+{{define "machine"}}
+<div id="machine" hx-target="#machine" hx-swap="outerHTML">
+<header>
+  <h1>SAP3 · {{.Name}}</h1>
+  <button hx-post="/cmd/tick"  hx-trigger="click, keydown[key=='t'&&target.tagName!='INPUT'] from:body">tick<kbd>t</kbd></button>
+  <button hx-post="/cmd/step"  hx-trigger="click, keydown[key=='s'&&target.tagName!='INPUT'] from:body">instruction<kbd>s</kbd></button>
+  <button hx-post="/cmd/word"  hx-trigger="click, keydown[key=='w'&&target.tagName!='INPUT'] from:body">word<kbd>w</kbd></button>
+  {{if .Running}}
+  <button hx-post="/cmd/pause" hx-trigger="click, keydown[key=='r'&&target.tagName!='INPUT'] from:body">pause<kbd>r</kbd></button>
+  {{else}}
+  <button hx-post="/cmd/run"   hx-trigger="click, keydown[key=='r'&&target.tagName!='INPUT'] from:body">run<kbd>r</kbd></button>
+  {{end}}
+  <button hx-post="/cmd/entry" hx-trigger="click, keydown[key=='e'&&target.tagName!='INPUT'] from:body">to entry<kbd>e</kbd></button>
+  <button hx-post="/cmd/back"  hx-trigger="click, keydown[key=='b'&&target.tagName!='INPUT'] from:body" {{if eq .History 0}}disabled{{end}}>back<kbd>b</kbd></button>
+  <button hx-post="/cmd/reset" hx-trigger="click, keydown[key=='0'&&target.tagName!='INPUT'] from:body">reset<kbd>0</kbd></button>
+  <span class="status">
+    tick <b>{{.Ticks}}</b> · PC <b>{{hex3 .PC}}</b>{{if .PCLabel}} <b>{{.PCLabel}}</b>{{end}}
+    {{if .Halted}}<span class="halted">HALTED</span>{{else if .Running}}<span class="running">RUNNING</span>{{end}}
+    {{if .Stop}}· {{.Stop}}{{end}}
+  </span>
+  {{if .Running}}<div hx-get="/poll" hx-trigger="every 120ms"></div>{{end}}
+</header>
+
+<main>
+<div class="col">
+  <section>
+    <h2>Control</h2>
+    <div class="tstate">
+      {{range $i := .Pages}}{{if lt $i 6}}<span {{if eq $i $.T}}class="on"{{end}}>T{{$i}}</span>{{end}}{{end}}
+      <span class="muted" style="border:none">{{.Instr}}</span>
+    </div>
+    <div class="con" title="control signals asserted on the next tick">
+      {{range .Con}}<span>{{.}}</span>{{else}}<span class="muted">nop</span>{{end}}
+    </div>
+  </section>
+
+  <section>
+    <h2>Registers</h2>
+    <table>
+      {{range .Regs}}<tr><th>{{.Name}}</th><td class="num">{{hex4 .Val}}</td><td class="muted">{{.Note}}</td></tr>{{end}}
+      {{range .Ports}}<tr><th>{{.Name}}</th><td class="num">{{hex4 .Val}}</td><td class="muted">{{.Note}}</td></tr>{{end}}
+    </table>
+  </section>
+
+  <section>
+    <h2>Hardware stack</h2>
+    <table>
+      {{range .HW}}<tr {{if .Current}}class="cur"{{end}}><th>{{if eq .Idx 0}}PC{{else}}SC{{.Idx}}{{end}}</th><td class="num">{{hex3 .Val}}</td><td class="muted">{{.Label}}</td></tr>{{end}}
+    </table>
+  </section>
+
+  <section>
+    <h2>Index registers</h2>
+    <table>
+      {{range .X}}<tr><th>X{{.Idx}}</th><td class="num">{{hex4 .Val}}</td><td class="role">{{.Role}}</td><td class="muted">{{.Note}}</td></tr>{{end}}
+    </table>
+  </section>
+</div>
+
+<div class="col">
+  <section>
+    <h2>Listing {{if not .PCInListing}}<span class="muted">(PC outside kernel)</span>{{end}}</h2>
+    <table class="listing">
+      {{range .Listing}}
+      <tr {{if .Current}}class="current"{{end}}>
+        <td class="bp {{if .BP}}on{{end}}" hx-post="/bp" hx-vals='{"addr":"{{hex3 .Addr}}"}' title="toggle breakpoint">●</td>
+        <td class="addr">{{hex3 .Addr}}</td>
+        <td class="num muted">{{hex4 .Val}}</td>
+        <td class="label">{{.Labels}}</td>
+        <td class="text">{{.Text}}</td>
+        <td class="comment">{{.Comment}}</td>
+      </tr>
+      {{end}}
+    </table>
+    {{if .Breakpoints}}<p class="muted">breakpoints: {{range .Breakpoints}}<span hx-post="/bp" hx-vals='{"addr":"{{hex3 .}}"}' style="cursor:pointer">{{hex3 .}}</span> {{end}}</p>{{end}}
+  </section>
+
+  <section>
+    <h2>Forth stacks {{if .CurrentWord}}<span class="muted">· in <b>{{.CurrentWord}}</b></span>{{end}}</h2>
+    <div style="display:flex; gap:1.5rem">
+      <table class="stack">
+        <tr><th colspan="3">data stack (SP)</th></tr>
+        {{range $i, $c := .DStack}}<tr {{if eq (len $.DStack) (add1 $i)}}class="top"{{end}}><td class="muted">{{hex3 $c.Addr}}</td><td class="num">{{hex4 $c.Val}}</td><td class="muted">{{$c.Note}}</td></tr>{{else}}<tr><td class="muted">empty</td></tr>{{end}}
+      </table>
+      <table class="stack">
+        <tr><th colspan="3">return stack (RSP)</th></tr>
+        {{range .RStack}}<tr><td class="muted">{{hex3 .Addr}}</td><td class="num">{{hex4 .Val}}</td><td class="muted">{{.Note}}</td></tr>{{else}}<tr><td class="muted">empty</td></tr>{{end}}
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Tapes</h2>
+    <div class="tape"><span class="muted">in&nbsp; </span><span class="done">{{consumed .Input .InputHead}}</span><span class="todo">{{rest .Input .InputHead}}</span></div>
+    <div class="tape"><span class="muted">out </span>{{.Output}} {{if .OutputHex}}<span class="muted">[{{range .OutputHex}}{{.}} {{end}}]</span>{{end}}</div>
+    <form class="inline" hx-post="/input">
+      <input name="input" value="{{.Input}}" placeholder="Forth input, e.g. 3 5 + DOUBLE">
+      <button type="submit">load &amp; reset</button>
+    </form>
+  </section>
+</div>
+
+<div class="col">
+  <section>
+    <h2>Memory page {{hex1 .Page}}{{if .FollowPC}} <span class="muted">(following PC)</span>{{end}}</h2>
+    <div class="pages">
+      <button hx-get="/page?n=-1" class="{{if .FollowPC}}on{{end}}">PC</button>
+      {{range .Pages}}<button hx-get="/page?n={{.}}" class="{{if and (not $.FollowPC) (eq . $.Page)}}on{{end}}">{{hex1 .}}</button>{{end}}
+    </div>
+    <table class="mem">
+      <tr><td></td>{{range .Pages}}<td class="muted">{{hex1 .}}</td>{{end}}</tr>
+      {{range .Rows}}
+      <tr><td class="rowhdr">{{hex3 .Base}}</td>
+        {{range .Cells}}<td class="{{.Class}} {{if .Changed}}changed{{end}} {{if .Marks}}marked{{end}}" title="{{hex3 .Addr}} {{.Title}}">{{if .Marks}}<span class="mark">{{.Marks}}</span>{{end}}{{hex4 .Val}}</td>{{end}}
+      </tr>
+      {{end}}
+    </table>
+    <p class="legend">{{range .Regions}}<span class="{{.Class}}" style="background:var(--{{.Class}})">{{.Name}} {{hex3 .Start}}–{{hex3 .End}}</span>{{end}}<span style="outline:2px solid var(--changed)">changed</span></p>
+  </section>
+
+  <section>
+    <h2>Dictionary <span class="muted">(newest first)</span></h2>
+    <table class="dict">
+      <tr><th>name</th><th>hdr</th><th>CFA</th><th>kind</th></tr>
+      {{range .Dict}}<tr><td {{if .Imm}}class="imm"{{end}}>{{if .Name}}{{.Name}}{{else}}<span class="muted">(sentinel)</span>{{end}}{{if .Imm}} <small>IMM</small>{{end}}</td><td class="muted">{{hex3 .Addr}}</td><td>{{hex3 .CFA}}</td><td class="muted">{{if .Colon}}colon{{else}}primitive{{end}}</td></tr>{{end}}
+    </table>
+  </section>
+</div>
+</main>
+</div>
+{{end}}

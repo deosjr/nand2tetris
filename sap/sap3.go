@@ -70,27 +70,18 @@ func (c *SAP3) RegisterOutputDevice(d OutputDevice, i int) {
 	if i < 8 || i > 15 {
 		panic("output index out of bounds")
 	}
-	if c.outputDevices[i] != nil {
+	if c.outputDevices[i-8] != nil {
 		panic("output index already registered")
 	}
-	c.outputDevices[i] = d
+	c.outputDevices[i-8] = d
 }
 
-func (c *SAP3) ClockTick() {
-	t := c.Ring.T()
-
-	outIR := c.IR.Out()
-	instr := decodeSAP3instr(outIR)
-
-	if instr == HLT {
-		c.Halt = true
-		return
-	}
-
-	// Table 11-1. Microroutines
-	// These are defined for a microprocessor
+// Table 11-1. Microroutines
+// These are defined for a microprocessor.
+// mnemonic: T3, T4, T5 phase; T0..T2 are the shared fetch cycle.
+var sap3Microcode = func() map[sap3instr][3]conWord {
 	nop := conWord{}
-	table := map[sap3instr][3]conWord{
+	return map[sap3instr][3]conWord{
 		// mnemonic: T3, T4, T5 phase
 		LDA: {{ei: true, lm: true}, {me: true, la: true}, nop},
 		ADD: {{ei: true, lm: true}, {me: true, lb: true}, {eu: true, la: true, s0: true}},
@@ -139,7 +130,15 @@ func (c *SAP3) ClockTick() {
 		OUT: {{ea: true, lo: true}, {eo: true, lport: true}, nop},
 		HLT: {nop, nop, {hlt: true}},
 	}
+}()
 
+// controlWord computes the CON output for the upcoming clock tick:
+// the decoded instruction in IR and the control signals selected by
+// the ring counter's current T state. It has no side effects, so a
+// debugger can call it to display what the next tick will do.
+func (c *SAP3) controlWord() (sap3instr, conWord) {
+	t := c.Ring.T()
+	instr := decodeSAP3instr(c.IR.Out())
 	var con conWord
 	switch {
 	case bool(t[0]):
@@ -149,11 +148,22 @@ func (c *SAP3) ClockTick() {
 	case bool(t[2]):
 		con = conWord{ck: true}
 	case bool(t[3]):
-		con = table[instr][0]
+		con = sap3Microcode[instr][0]
 	case bool(t[4]):
-		con = table[instr][1]
+		con = sap3Microcode[instr][1]
 	case bool(t[5]):
-		con = table[instr][2]
+		con = sap3Microcode[instr][2]
+	}
+	return instr, con
+}
+
+func (c *SAP3) ClockTick() {
+	outIR := c.IR.Out()
+	instr, con := c.controlWord()
+
+	if instr == HLT {
+		c.Halt = true
+		return
 	}
 
 	// port / x register select bits depending on instruction

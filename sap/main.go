@@ -1,12 +1,26 @@
 package main
 
 import (
+	"flag"
 	"fmt"
+	"log"
 )
 
 var debug = true
 
 func main() {
+	web := flag.String("web", "", "serve the HTMX debugger on this address, e.g. localhost:8080")
+	asmPath := flag.String("asm", "asm/interpreter.asm", "Forth kernel source for the debugger")
+	input := flag.String("input", "3 5 + DOUBLE", "Forth token input for the debugger")
+	flag.Parse()
+
+	if *web != "" {
+		scenario, err := newForthScenario(*asmPath, *input)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Fatal(serveDebugger(newDebugger(scenario), *web))
+	}
 
 	computer := NewSAP3()
 	computer.LoadProgram(bootloader)
