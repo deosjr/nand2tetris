@@ -139,8 +139,30 @@ STORE_CFA:
         STN 1
         BRB
 
-DUP:
+TOR:            ; ( x -- ) (R: -- x )
         0x{STORE}
+        0x2
+        0x3E52  ; >R
+TOR_CFA:
+        DEX 8
+        LDN 8
+        STN 7
+        INX 7
+        BRB
+
+FROMR:          ; ( -- x ) (R: x -- )
+        0x{TOR}
+        0x2
+        0x523E  ; R>
+FROMR_CFA:
+        DEX 7
+        LDN 7
+        STN 8
+        INX 8
+        BRB
+
+DUP:
+        0x{FROMR}
         0x3
         0x4455  ; DU
         0x5000  ; P
@@ -205,9 +227,33 @@ OVER_CFA:
         INX 8
         BRB
 
+LIT:
+        0x{OVER}
+        0x3
+        0x4C49  ; LI
+        0x5400  ; T
+LIT_CFA:
+        LDN 9
+        INX 9
+        STN 8
+        INX 8
+        BRB
+
+; : FIVE 5 ;
+FIVE:
+        0x{LIT}
+        0x4
+        0x4649  ; FI
+        0x5645  ; VE
+FIVE_CFA:
+        JMP {DOCOL}
+        0x{LIT_CFA}
+        0x5
+        0x{EXIT_CFA}
+
 ; : DOUBLE DUP + ;
 DOUBLE:
-        0x{OVER}
+        0x{FIVE}
         0x6
         0x444F  ; DO
         0x5542  ; UB
