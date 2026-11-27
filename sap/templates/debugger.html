@@ -66,6 +66,27 @@
   form.inline { display:flex; gap:.4rem; margin-top:.4rem; }
   form.inline input { flex:1; font:inherit; padding:.2rem .4rem; border:1px solid var(--line); border-radius:4px; }
   .dict td.imm { color:var(--bp); }
+  /* exercises */
+  .exercises { margin:0 1rem .8rem; display:grid; grid-template-columns: 300px 1fr; gap:.8rem; min-width:1400px; }
+  .exlist li { list-style:none; padding:.15rem .4rem; cursor:pointer; border-radius:3px; display:flex; gap:.4rem; align-items:baseline; }
+  .exlist li:hover { background:#f0ede4; }
+  .exlist li.selected { background:#fff0d6; }
+  .exlist ul { margin:0; padding:0; }
+  .exlist .dot { width:1rem; color:var(--line); }
+  .exlist .dot.started { color:#b28900; }
+  .exlist .dot.pass { color:var(--ok); }
+  .exlist .dot.fail { color:var(--bp); }
+  .exlist .n { color:var(--muted); width:1.4rem; text-align:right; }
+  .exdetail h3 { margin:.2rem 0 .4rem; font-size:14px; }
+  .exdetail .goal { font-style:italic; margin-bottom:.6rem; }
+  .exdetail .cols { display:grid; grid-template-columns: minmax(660px,1.2fr) 1fr; gap:1.2rem; }
+  .exdetail pre { margin:0; white-space:pre-wrap; font:inherit; font-size:12.5px; }
+  .exdetail pre.diagram { white-space:pre; background:#f6f4ee; border:1px solid var(--line); border-radius:4px; padding:.5rem; overflow-x:auto; }
+  .excases td { white-space:normal; }
+  .excases td.pass { color:var(--ok); }
+  .excases td.fail { color:var(--bp); }
+  .excases tr.loaded td:first-child::before { content:"▶ "; color:var(--pc); }
+  .excases td.load { cursor:pointer; text-decoration:underline dotted; }
 </style>
 </head>
 <body>
@@ -88,10 +109,12 @@
   <button hx-post="/cmd/entry" hx-trigger="click, keydown[key=='e'&&target.tagName!='INPUT'] from:body">to entry<kbd>e</kbd></button>
   <button hx-post="/cmd/back"  hx-trigger="click, keydown[key=='b'&&target.tagName!='INPUT'] from:body" {{if eq .History 0}}disabled{{end}}>back<kbd>b</kbd></button>
   <button hx-post="/cmd/reset" hx-trigger="click, keydown[key=='0'&&target.tagName!='INPUT'] from:body">reset<kbd>0</kbd></button>
+  <button hx-post="/cmd/reassemble" hx-trigger="click, keydown[key=='a'&&target.tagName!='INPUT'] from:body" title="re-read asm/interpreter.asm and reboot">reassemble<kbd>a</kbd></button>
   <span class="status">
     tick <b>{{.Ticks}}</b> · PC <b>{{hex3 .PC}}</b>{{if .PCLabel}} <b>{{.PCLabel}}</b>{{end}}
     {{if .Halted}}<span class="halted">HALTED</span>{{else if .Running}}<span class="running">RUNNING</span>{{end}}
     {{if .Stop}}· {{.Stop}}{{end}}
+    {{if .AsmError}}<span class="halted">ASM ERROR</span> {{.AsmError}}{{end}}
   </span>
   {{if .Running}}<div hx-get="/poll" hx-trigger="every 120ms"></div>{{end}}
 </header>
@@ -202,5 +225,51 @@
   </section>
 </div>
 </main>
+
+<div class="exercises">
+  <section class="exlist">
+    <h2>Exercises <button hx-post="/check" hx-vals='{"all":"1"}' style="float:right" title="run every started exercise's cases">check all</button></h2>
+    <ul>
+      {{range $i, $e := .Exercises}}
+      <li class="{{if $e.Selected}}selected{{end}}" hx-post="/exercise" hx-vals='{"key":"{{$e.Key}}"}'>
+        <span class="dot {{if $e.Status}}{{$e.Status}}{{else if $e.Started}}started{{end}}">{{if eq $e.Status "pass"}}✔{{else if eq $e.Status "fail"}}✘{{else if $e.Started}}◐{{else}}○{{end}}</span>
+        <span class="n">{{add1 $i}}</span>
+        <span>{{$e.Title}}{{if $e.Worked}} <small class="muted">example</small>{{end}}</span>
+      </li>
+      {{end}}
+    </ul>
+    <p class="muted">○ not started · ◐ started, unchecked · ✔ passing · ✘ failing<br>Selecting an exercise loads its first case as input. Edit the asm, press <kbd>a</kbd> to reassemble.</p>
+  </section>
+
+  <section class="exdetail">
+    {{with .Current}}
+    <h3>{{.Title}} {{if .Worked}}<small class="muted">worked example, already in the kernel</small>{{end}} <button hx-post="/check" style="margin-left:1rem">check this exercise</button></h3>
+    <p class="goal">{{.Goal}}</p>
+    <div class="cols">
+      <div>
+        <h2>What</h2><pre>{{.Explain}}</pre>
+        <h2 style="margin-top:.8rem">How on SAP3</h2><pre>{{.Hints}}</pre>
+      </div>
+      <div>
+        <h2>Picture</h2><pre class="diagram">{{.Diagram}}</pre>
+        <h2 style="margin-top:.8rem">Cases</h2>
+        <table class="excases">
+          <tr><th>input</th><th>expected</th><th>result</th></tr>
+          {{range .Cases}}
+          <tr class="{{if .IsLoaded}}loaded{{end}}">
+            <td class="load" hx-post="/input" hx-vals='{"input":"{{.Input}}"}' title="load this input and reset">{{.Input}}</td>
+            <td>{{.Want}}</td>
+            <td class="{{if .Result}}{{if .Result.Pass}}pass{{else}}fail{{end}}{{end}}">{{if .Result}}{{.Result.Message}}{{else if .Live}}<span class="muted">live: {{.Live}}</span>{{else}}<span class="muted">unchecked</span>{{end}}</td>
+          </tr>
+          {{end}}
+        </table>
+      </div>
+    </div>
+    {{else}}
+    <h2>Exercise</h2>
+    <p class="muted">Pick an exercise on the left. Its explanation, picture and cases appear here, and the first case is loaded as input.</p>
+    {{end}}
+  </section>
+</div>
 </div>
 {{end}}

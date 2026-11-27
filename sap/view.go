@@ -45,6 +45,34 @@ type view struct {
 	InputHead int
 	Output    string
 	OutputHex []string
+
+	AsmError  string
+	Exercises []exerciseView
+	Current   *exerciseView
+}
+
+// exerciseView is one row of the exercise list, plus details for the
+// selected one.
+type exerciseView struct {
+	Key      string
+	Title    string
+	Goal     string
+	Explain  string
+	Hints    string
+	Diagram  string
+	Started  bool
+	Selected bool
+	Worked   bool
+	Status   string // "", "pass", "fail"
+	Cases    []exerciseCaseView
+}
+
+type exerciseCaseView struct {
+	Input    string
+	Want     string
+	Result   *exerciseResult
+	IsLoaded bool   // this case's input is the current machine input
+	Live     string // actual stack of the live machine when halted on this input
 }
 
 type regView struct {
@@ -99,15 +127,20 @@ type stackCell struct {
 
 const listingWindow = 14 // rows above and below the PC
 
-// nearestLabel returns "LABEL" or "LABEL+n" for an address inside the
-// kernel, or "" when no label precedes it.
+// nearestLabel returns "LABEL" or "LABEL+n" for an address inside
+// assembled code, using only labels from the same segment, or "" when
+// the address is not assembled code or no label precedes it.
 func (d *debugger) nearestLabel(addr uint16) string {
-	if int(addr) >= d.scenario.codeSize {
+	seg, ok := d.scenario.segmentOf(addr)
+	if !ok {
 		return ""
 	}
 	best, bestName := -1, ""
 	for name, a := range d.scenario.Labels {
-		if a <= addr && (int(a) > best || (int(a) == best && name < bestName)) {
+		if a < seg.Start || a > addr {
+			continue
+		}
+		if int(a) > best || (int(a) == best && name < bestName) {
 			best, bestName = int(a), name
 		}
 	}
@@ -330,6 +363,51 @@ func (d *debugger) buildView() view {
 		}
 	}
 	v.Output = sb.String()
+
+	// exercises
+	v.AsmError = d.asmError
+	for _, ex := range exercises {
+		ev := exerciseView{
+			Key: ex.Key, Title: ex.Title, Goal: ex.Goal, Explain: ex.Explain,
+			Hints: ex.Hints, Diagram: ex.Diagram,
+			Started: ex.started(d.scenario), Selected: ex.Key == d.exercise, Worked: ex.Worked,
+		}
+		if res, ok := d.results[ex.Key]; ok {
+			ev.Status = "pass"
+			for _, r := range res {
+				if !r.Pass {
+					ev.Status = "fail"
+				}
+			}
+		}
+		if ev.Selected {
+			for i, c := range ex.Cases {
+				cv := exerciseCaseView{Input: c.Input, IsLoaded: c.Input == d.scenario.Input}
+				if c.WantStack != nil {
+					cv.Want = fmt.Sprintf("%v", c.WantStack)
+				} else {
+					cv.Want = "custom check"
+				}
+				if res, ok := d.results[ex.Key]; ok && i < len(res) {
+					r := res[i]
+					cv.Result = &r
+				}
+				if cv.IsLoaded && d.halted() {
+					var live []uint16
+					for _, sc := range v.DStack {
+						live = append(live, sc.Val)
+					}
+					cv.Live = fmt.Sprintf("%v", live)
+				}
+				ev.Cases = append(ev.Cases, cv)
+			}
+		}
+		v.Exercises = append(v.Exercises, ev)
+		if ev.Selected {
+			cur := ev
+			v.Current = &cur
+		}
+	}
 	return v
 }
 

@@ -59,14 +59,15 @@ func serveDebugger(d *debugger, addr string) error {
 		panel(w)
 	})
 	commands := map[string]func(){
-		"tick":  d.cmdTick,
-		"step":  d.cmdStep,
-		"word":  d.cmdWord,
-		"entry": d.cmdEntry,
-		"run":   d.cmdRun,
-		"pause": d.cmdPause,
-		"back":  d.cmdBack,
-		"reset": d.cmdReset,
+		"tick":       d.cmdTick,
+		"step":       d.cmdStep,
+		"word":       d.cmdWord,
+		"entry":      d.cmdEntry,
+		"run":        d.cmdRun,
+		"pause":      d.cmdPause,
+		"back":       d.cmdBack,
+		"reset":      d.cmdReset,
+		"reassemble": d.cmdReassemble,
 	}
 	for name, fn := range commands {
 		fn := fn
@@ -98,6 +99,22 @@ func serveDebugger(d *debugger, addr string) error {
 			return
 		}
 		d.cmdToggleBreakpoint(uint16(addr))
+		panel(w)
+	})
+	mux.HandleFunc("/exercise", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		d.cmdExercise(r.FormValue("key"))
+		panel(w)
+	})
+	mux.HandleFunc("/check", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		d.cmdCheck(r.FormValue("all") == "1")
 		panel(w)
 	})
 	mux.HandleFunc("/input", func(w http.ResponseWriter, r *http.Request) {

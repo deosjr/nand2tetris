@@ -40,10 +40,10 @@ func TestSAP3ForthFromFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("assembling asm/interpreter.asm: %v", err)
 	}
-	if len(code) > 256 {
-		t.Fatalf("interpreter is %d words, exceeds one 256-word page", len(code))
-	}
-	t.Logf("interpreter: %d words (%d free on page)", len(code), 256-len(code))
+	// Only {:LABEL} references are page-relative and the assembler checks
+	// those itself. With ORG the image may have gaps, so len(code) is the
+	// highest address used plus one, not the number of words.
+	t.Logf("interpreter image spans 000-%03X", len(code)-1)
 
 	cases := []struct {
 		name      string

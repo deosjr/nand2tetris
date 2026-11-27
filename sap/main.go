@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os"
 )
 
 var debug = true
@@ -12,7 +13,27 @@ func main() {
 	web := flag.String("web", "", "serve the HTMX debugger on this address, e.g. localhost:8080")
 	asmPath := flag.String("asm", "asm/interpreter.asm", "Forth kernel source for the debugger")
 	input := flag.String("input", "3 5 + DOUBLE", "Forth token input for the debugger")
+	printPath := flag.String("print", "", "write a printable HTML listing of the kernel to this file and exit")
 	flag.Parse()
+
+	if *printPath != "" {
+		scenario, err := newForthScenario(*asmPath, "")
+		if err != nil {
+			log.Fatal(err)
+		}
+		f, err := os.Create(*printPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := writePrintout(f, scenario); err != nil {
+			log.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("wrote %s: open it in a browser and print (A4 portrait, no scaling)\n", *printPath)
+		return
+	}
 
 	if *web != "" {
 		scenario, err := newForthScenario(*asmPath, *input)

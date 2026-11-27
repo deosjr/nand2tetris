@@ -23,6 +23,9 @@ type debugger struct {
 	running     bool
 	page        int // memory page shown; -1 follows the PC
 	stop        string
+	asmError    string // last reassemble failure, if any
+	exercise    string // selected exercise key
+	results     map[string][]exerciseResult
 }
 
 const (
@@ -31,7 +34,7 @@ const (
 )
 
 func newDebugger(s *Scenario) *debugger {
-	d := &debugger{scenario: s, breakpoints: map[uint16]bool{}, page: -1}
+	d := &debugger{scenario: s, breakpoints: map[uint16]bool{}, page: -1, results: map[string][]exerciseResult{}}
 	d.reboot()
 	return d
 }
@@ -248,6 +251,60 @@ func (d *debugger) cmdInput(input string) {
 	defer d.mu.Unlock()
 	d.scenario.Input = input
 	d.reboot()
+}
+
+// cmdReassemble re-reads the kernel source, keeps the current input and
+// breakpoints, and reboots. On an assembly error the old kernel stays.
+func (d *debugger) cmdReassemble() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.scenario.asmPath == "" {
+		d.asmError = "scenario has no source file"
+		return
+	}
+	s, err := newForthScenario(d.scenario.asmPath, d.scenario.Input)
+	if err != nil {
+		d.asmError = err.Error()
+		return
+	}
+	d.asmError = ""
+	d.scenario = s
+	d.results = map[string][]exerciseResult{}
+	d.reboot()
+	d.stop = fmt.Sprintf("reassembled: %d words", s.codeSize)
+}
+
+// cmdExercise selects an exercise and loads its first case as input.
+func (d *debugger) cmdExercise(key string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ex := exerciseByKey(key)
+	if ex == nil {
+		d.exercise = ""
+		return
+	}
+	d.exercise = key
+	if len(ex.Cases) > 0 {
+		d.scenario.Input = ex.Cases[0].Input
+	}
+	d.reboot()
+}
+
+// cmdCheck runs the cases of the selected exercise (or all exercises)
+// on fresh machines and caches the results.
+func (d *debugger) cmdCheck(all bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, ex := range exercises {
+		if !all && ex.Key != d.exercise {
+			continue
+		}
+		if !ex.started(d.scenario) {
+			delete(d.results, ex.Key)
+			continue
+		}
+		d.results[ex.Key] = ex.evaluate(d.scenario)
+	}
 }
 
 func (d *debugger) sortedBreakpoints() []uint16 {

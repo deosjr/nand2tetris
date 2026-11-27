@@ -35,8 +35,112 @@ PLUS_CFA:
         STN 8   ; store
         INX 8   ; SP++
         BRB
-DUP:
+
+MINUS:
         0x{PLUS}
+        0x1
+        0x2D00  ; -
+MINUS_CFA:
+        DEX 8   ; SP--
+        DEX 8   ; SP--
+        LDN 8   ; A = left operand
+        INX 8   ; SP++
+        SBN 8   ; A = A - X8
+        DEX 8
+        STN 8
+        INX 8
+        BRB
+
+TIMES:
+        0x{MINUS}
+        0x1
+        0x2A00  ; *
+TIMES_CFA:
+        DEX 8
+        LDN 8   
+        XCH 1   ; X1 = b
+        DEX 8   ; X8 = a
+        CLA     ; A = 0
+        JIZ 1,{:TIMES_END}
+TIMES_LOOP:
+        ADN 8   ; A += a
+        DSZ 1
+        JMP {TIMES_LOOP}
+TIMES_END:
+        STN 8
+        INX 8
+        BRB
+
+EQUALS:
+        0x{TIMES}
+        0x1
+        0x3D00  ; =
+EQUALS_CFA:
+        DEX 8   ; SP--
+        DEX 8   ; SP--
+        LDN 8   ; A = left operand
+        INX 8   ; SP++
+        SBN 8   ; A = A - X8
+        DEX 8   ; SP--
+        JAZ {EQUALS_FLIP}
+        CLA
+        CMA     ; CMA CMA is a no-op, which is why this works
+EQUALS_FLIP:
+        CMA     ; if coming from JAZ=0, CLA is implicit
+        STN 8
+        INX 8
+        BRB
+
+LT:
+        0x{EQUALS}
+        0x1
+        0x3C00  ; <
+LT_CFA:
+        DEX 8   ; SP--
+        DEX 8   ; SP--
+        LDN 8   ; A = left operand
+        INX 8   ; SP++
+        SBN 8   ; A = A - X8
+        DEX 8   ; SP--
+        JAM {LT_TRUE}
+        CLA
+        JMP {LT_END}
+LT_TRUE:
+        CLA
+        CMA
+LT_END:
+        STN 8
+        INX 8
+        BRB
+
+FETCH:          ; ( addr -- x )
+        0x{LT}
+        0x1
+        0x4000  ; @
+FETCH_CFA:
+        DEX 8
+        LDN 8
+        XCH 1
+        LDN 1
+        STN 8
+        INX 8
+        BRB
+
+STORE:          ; ( x addr -- ) (RAM[addr] = x)
+        0x{FETCH}
+        0x1
+        0x2100  ; !
+STORE_CFA:
+        DEX 8
+        LDN 8
+        XCH 1   ; X1 = addr
+        DEX 8
+        LDN 8   ; A = x
+        STN 1
+        BRB
+
+DUP:
+        0x{STORE}
         0x3
         0x4455  ; DU
         0x5000  ; P
@@ -67,9 +171,43 @@ EXIT_CFA:
         XCH 9   ; X9 = saved IP (restore caller's thread pointer)
         BRB     ; return to NEXT loop
 
+SWAP:
+        0x{EXIT}
+        0x4
+        0x5357
+        0x4150
+SWAP_CFA:
+        DEX 8
+        LDN 8   ; A = b
+        XCH 1   ; X1 = b
+        DEX 8
+        LDN 8   ; A = a
+        XCH 1   ; X1 = a, A = b
+        STN 8
+        INX 8
+        XCH 1   ; A = a
+        STN 8
+        INX 8
+        BRB
+
+OVER:
+        0x{SWAP}
+        0x4
+        0x4F56
+        0x4552
+OVER_CFA:
+        DEX 8
+        DEX 8
+        LDN 8
+        INX 8
+        INX 8
+        STN 8
+        INX 8
+        BRB
+
 ; : DOUBLE DUP + ;
 DOUBLE:
-        0x{EXIT}
+        0x{OVER}
         0x6
         0x444F  ; DO
         0x5542  ; UB
@@ -83,6 +221,8 @@ DOUBLE_CFA:
 SENTINEL:
         0x{DOUBLE}
         0x0
+
+ORG B00 ; main kernel on page B
 
 ; ============================================================
 ; DOCOL — entered via JMP {DOCOL} in a colon word's CFA slot.

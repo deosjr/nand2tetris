@@ -18,3 +18,7 @@ The SAP3 Forth kernel lives in `sap/asm/interpreter.asm`. An HTMX step-through d
     cd sap && go run . -web localhost:8093 -input "3 5 + DOUBLE"
 
 It steps by clock tick, instruction, or Forth word, shows the control word, registers, hardware stack, listing with breakpoints, a memory page map, the Forth stacks and dictionary, and can step backwards by replaying from reset.
+
+The Forth is built one word at a time through the exercises in `sap/exercises.go`. `go test -run TestExercises -v` in `sap` prints the next exercise and checks the ones you have done; the debugger's exercise panel shows the same brief with a picture, loads the test input, and checks your implementation after you press reassemble.
+
+For reading the kernel on paper, `cd sap && go run . -print listing.html` writes an annotated listing (addresses, hex words, decoded data cells, cross-references, an index and an instruction reference) laid out for A4 with a wide margin for notes. Open it in a browser and print.

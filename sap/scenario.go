@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -63,38 +64,54 @@ type listingLine struct {
 // assembleSAP3File assembles a labeled source file at base and also
 // returns a listing: for each emitted word, its address, labels, source
 // text and comment. The listing is what a debugger shows instead of a
-// disassembly, since it preserves names and comments.
-func assembleSAP3File(base uint16, path string, externals map[string]uint16) ([]uint16, map[string]uint16, []listingLine, error) {
+// disassembly, since it preserves names and comments. Words and listing
+// are in source order, which with ORG need not be address order.
+func assembleSAP3File(base uint16, path string, externals map[string]uint16) ([]asmWord, map[string]uint16, []listingLine, error) {
 	src, err := readAsmSource(path)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	lines := make([]string, len(src))
-	var listing []listingLine
-	var pending []string
 	for i, l := range src {
 		lines[i] = l.Text
-		if labelRe.MatchString(l.Text) {
-			pending = append(pending, strings.TrimSuffix(l.Text, ":"))
-			continue
-		}
-		listing = append(listing, listingLine{
-			Addr:    base + uint16(len(listing)),
-			Labels:  pending,
-			Text:    l.Text,
-			Comment: l.Comment,
-			Line:    l.Line,
-		})
-		pending = nil
 	}
-	code, labels, err := assembleSAP3Labeled(base, lines, externals)
+	words, labels, err := assembleSAP3Words(base, lines, externals)
 	if err != nil {
 		return nil, labels, nil, err
 	}
-	if len(code) != len(listing) {
-		return nil, labels, nil, fmt.Errorf("listing has %d entries but %d words were emitted", len(listing), len(code))
+	listing := make([]listingLine, len(words))
+	for i, w := range words {
+		listing[i] = listingLine{
+			Addr:    w.Addr,
+			Labels:  w.Labels,
+			Text:    src[w.Src].Text,
+			Comment: src[w.Src].Comment,
+			Line:    src[w.Src].Line,
+		}
 	}
-	return code, labels, listing, nil
+	return words, labels, listing, nil
+}
+
+// segment is a contiguous run of assembled words, inclusive at both ends.
+// A source without ORG has one; each ORG that leaves a gap starts another.
+type segment struct{ Start, End uint16 }
+
+// segmentsOf groups emitted addresses into contiguous runs, low to high.
+func segmentsOf(words []asmWord) []segment {
+	addrs := make([]int, len(words))
+	for i, w := range words {
+		addrs[i] = int(w.Addr)
+	}
+	sort.Ints(addrs)
+	var out []segment
+	for _, a := range addrs {
+		if n := len(out); n > 0 && int(out[n-1].End)+1 == a {
+			out[n-1].End = uint16(a)
+			continue
+		}
+		out = append(out, segment{uint16(a), uint16(a)})
+	}
+	return out
 }
 
 // region names a range of memory for display purposes.
@@ -125,7 +142,25 @@ type Scenario struct {
 	Listing  []listingLine
 	Regions  []region
 	Forth    *forthConventions
-	codeSize int
+	Segments []segment // where assembled words live, low to high
+	codeSize int       // number of assembled words
+	asmPath  string
+}
+
+// segmentOf returns the assembled segment containing addr.
+func (s *Scenario) segmentOf(addr uint16) (segment, bool) {
+	for _, seg := range s.Segments {
+		if addr >= seg.Start && addr <= seg.End {
+			return seg, true
+		}
+	}
+	return segment{}, false
+}
+
+// assembled reports whether addr holds a word the assembler emitted.
+func (s *Scenario) assembled(addr uint16) bool {
+	_, ok := s.segmentOf(addr)
+	return ok
 }
 
 // bootedMachine bundles a fresh SAP3 with its attached peripherals.
@@ -182,16 +217,18 @@ var forthExternals = map[string]uint16{
 // newForthScenario assembles the Forth kernel from asmPath and pairs it
 // with the given token input.
 func newForthScenario(asmPath, input string) (*Scenario, error) {
-	code, labels, listing, err := assembleSAP3File(0, asmPath, forthExternals)
+	words, labels, listing, err := assembleSAP3File(0, asmPath, forthExternals)
 	if err != nil {
 		return nil, fmt.Errorf("assembling %s: %w", asmPath, err)
 	}
 	s := &Scenario{
 		Name:     "forth",
 		Input:    input,
+		asmPath:  asmPath,
 		Labels:   labels,
 		Listing:  listing,
-		codeSize: len(code),
+		Segments: segmentsOf(words),
+		codeSize: len(words),
 		Forth: &forthConventions{
 			SPReg: forthSPReg, RSPReg: forthRSPReg, IPReg: forthIPReg,
 			DSBase: forthDSBase, RSBase: forthRSBase,
@@ -199,9 +236,13 @@ func newForthScenario(asmPath, input string) (*Scenario, error) {
 			WordStepLabels: []string{"NEXT", "I_LOOP"},
 		},
 	}
-	copy(s.Program[:], code)
-	s.Regions = []region{
-		{"kernel", 0, uint16(len(code) - 1), "code"},
+	for _, w := range words {
+		s.Program[w.Addr] = w.Word
+	}
+	for _, seg := range s.Segments {
+		s.Regions = append(s.Regions, region{"kernel", seg.Start, seg.End, "code"})
+	}
+	s.Regions = append(s.Regions, []region{
 		{"return stack", forthRSBase, forthRSBase + 0xFF, "rstack"},
 		{"data stack", forthDSBase, forthDSBase + 0xFF, "dstack"},
 		{"FIND out", forthCFAOut, forthImmOut, "sysvar"},
@@ -209,7 +250,7 @@ func newForthScenario(asmPath, input string) (*Scenario, error) {
 		{"NUMBER out", forthNumVal, forthNumOk, "sysvar"},
 		{"ERRFLAG", forthErrFlag, forthErrFlag, "sysvar"},
 		{"bootloader", 0xFE0, 0xFF9, "boot"},
-	}
+	}...)
 	return s, nil
 }
 

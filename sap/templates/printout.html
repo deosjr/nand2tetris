@@ -1,0 +1,136 @@
+{{define "printout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SAP3 Forth kernel listing</title>
+<style>
+  @page {
+    size: A4 portrait;
+    margin: 12mm 10mm 14mm 14mm;
+    @bottom-left  { content: "SAP3 Forth kernel · {{.Source}} · {{.Generated}}"; font: 7pt Helvetica, Arial, sans-serif; color: #777; }
+    @bottom-right { content: counter(page) " / " counter(pages); font: 7pt Helvetica, Arial, sans-serif; color: #777; }
+  }
+  html { font: 8.5pt/1.42 Menlo, Consolas, "DejaVu Sans Mono", monospace; color: #000; }
+  body { margin: 0; }
+  .sans, h1, h2, h3, .desc, .cmt, .refs, td.role, tr.comment td, .meta { font-family: Helvetica, Arial, sans-serif; }
+  h1 { font-size: 15pt; margin: 0 0 1mm; }
+  .meta { font-size: 8pt; color: #555; margin: 0 0 4mm; }
+  h2 { font-size: 11pt; margin: 0 0 1.5mm; padding-bottom: .8mm; border-bottom: .8pt solid #000; display: flex; justify-content: space-between; align-items: baseline; }
+  h2 small { font: 8.5pt Menlo, Consolas, monospace; font-weight: normal; }
+  h3 { font-size: 8.5pt; text-transform: uppercase; letter-spacing: .05em; color: #555; margin: 4mm 0 1mm; }
+  section { margin-bottom: 5mm; }
+  section.newpage { break-before: page; }
+  section.short { break-inside: avoid; }
+  .desc { font-size: 8pt; line-height: 1.35; color: #222; margin: 0 0 1.5mm; }
+
+  /* listing: code on the left, the rest of the page is for the pen */
+  .listing { width: 67%; border-right: .4pt solid #999; padding-right: 2mm; }
+  table { border-collapse: collapse; }
+  .listing table { width: 100%; table-layout: fixed; }
+  col.ln { width: 3.2ch; } col.addr { width: 4.2ch; } col.hex { width: 5.2ch; } col.role { width: 4.2ch; }
+  tbody { break-inside: avoid; }
+  tbody:last-child { break-before: avoid; }
+  tbody + tbody tr:first-child td { padding-top: 1.9mm; }
+  td { vertical-align: baseline; padding: 0 .55ch; white-space: nowrap; }
+  td.ln   { color: #999; font-size: 6.5pt; text-align: right; padding-left: 0; }
+  td.addr { font-weight: bold; }
+  td.hex  { color: #444; }
+  td.role { font-size: 6pt; color: #555; text-transform: uppercase; letter-spacing: .04em; }
+  td.src  { white-space: normal; }
+  .src div { display: flex; gap: 1.2ch; }
+  .ins { flex: 0 0 auto; min-width: 20ch; white-space: pre; }
+  .cmt { flex: 1; font-size: 7.5pt; line-height: 1.4; color: #333; }
+  .note { font-family: Menlo, Consolas, monospace; color: #000; }
+  tr.label td { font-weight: bold; padding-top: .8mm; white-space: normal; }
+  .refs { font-size: 6.5pt; font-weight: normal; color: #555; margin-left: 1ch; }
+  tr.comment td { font-size: 7.5pt; font-style: italic; color: #333; white-space: normal; }
+  tr.org td { border-top: .6pt dashed #777; border-bottom: .6pt dashed #777; padding-top: .6mm; padding-bottom: .6mm; white-space: normal; }
+  tr.org td.ln { border: none; }
+
+  /* front sheet */
+  pre.header { font: inherit; margin: 0; white-space: pre-wrap; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 6mm; }
+  .index td, .index th { padding: 0 1.2ch 0 0; text-align: left; font-weight: normal; }
+  .index th { color: #555; font: 7pt Helvetica, Arial, sans-serif; text-transform: uppercase; }
+  .labels { columns: 4; column-gap: 5mm; }
+  .labels div { break-inside: avoid; display: flex; justify-content: space-between; border-bottom: .2pt dotted #bbb; }
+
+  /* reference card */
+  .ref { columns: 2; column-gap: 8mm; }
+  .ref .group { break-inside: avoid; margin-bottom: 3.5mm; }
+  .ref .group p { font: 7.5pt/1.4 Helvetica, Arial, sans-serif; color: #333; margin: 0 0 .8mm; }
+  .ref td { white-space: normal; padding: 0 1.5ch 0 0; }
+  .ref td:first-child { white-space: nowrap; font-weight: bold; width: 14ch; }
+
+  @media screen { body { max-width: 186mm; margin: 10mm auto; } section.newpage { border-top: 1pt dashed #bbb; padding-top: 6mm; } }
+</style>
+</head>
+<body>
+
+<section class="front">
+  <h1>SAP3 Forth kernel</h1>
+  <p class="meta">{{.Source}} · {{.Words}} words · printed {{.Generated}} · columns: source line, address, word, role, instruction, comment · right margin is yours</p>
+
+  <h3>From the file header</h3>
+  <pre class="header">{{range .Header}}{{.}}
+{{end}}</pre>
+
+  <div class="two">
+    <div>
+      <h3>Registers</h3>
+      <table class="index">
+        {{range .Registers}}<tr><td><b>{{.Name}}</b></td><td class="sans" style="white-space:normal;font-size:8pt">{{.Role}}</td></tr>{{end}}
+      </table>
+    </div>
+    <div>
+      <h3>Dictionary, newest first</h3>
+      <table class="index">
+        <tr><th>word</th><th>header</th><th>CFA</th><th>kind</th></tr>
+        {{range .Dict}}<tr><td><b>{{if .Name}}{{.Name}}{{else}}(sentinel){{end}}</b></td><td>{{hex3 .Addr}}</td><td>{{hex3 .CFA}}</td><td class="sans" style="font-size:8pt">{{if not .Name}}head marker{{else if .Colon}}colon{{else}}primitive{{end}}{{if .Imm}}, immediate{{end}}</td></tr>{{end}}
+      </table>
+    </div>
+  </div>
+
+  <h3>Labels by name</h3>
+  <div class="labels">
+    {{range .Labels}}<div><span>{{.Name}}</span><b>{{hex3 .Addr}}</b></div>{{end}}
+  </div>
+</section>
+
+{{range .Sections}}
+<section class="{{if .NewPage}}newpage{{else}}short{{end}}">
+  <h2><span>{{.Title}}</span>{{if .HasCode}}<small>{{hex3 .From}}–{{hex3 .To}}</small>{{end}}</h2>
+  {{if .Desc}}<p class="desc">{{range .Desc}}{{.}}<br>{{end}}</p>{{end}}
+  <div class="listing">
+    <table>
+      <colgroup><col class="ln"><col class="addr"><col class="hex"><col class="role"><col></colgroup>
+      {{range .Blocks}}<tbody>
+        {{range .Rows}}{{if eq .Kind "code"}}<tr>
+          <td class="ln">{{.Line}}</td><td class="addr">{{hex3 .Addr}}</td><td class="hex">{{hex4 .Val}}</td><td class="role">{{.Role}}</td>
+          <td class="src"><div><span class="ins">{{.Text}}</span><span class="cmt">{{if .Note}}<span class="note">{{.Note}}</span>{{if .Comment}} · {{end}}{{end}}{{.Comment}}</span></div></td>
+        </tr>{{else if eq .Kind "label"}}<tr class="label">
+          <td class="ln">{{.Line}}</td><td colspan="4">{{.Text}}:{{if .Comment}}<span class="refs sans">{{.Comment}}</span>{{end}}{{if .Note}}<span class="refs sans">{{.Note}}</span>{{end}}{{if .Refs}}<span class="refs sans">from {{range $i, $r := .Refs}}{{if $i}}, {{end}}{{$r}}{{end}}</span>{{end}}</td>
+        </tr>{{else if eq .Kind "org"}}<tr class="org">
+          <td class="ln">{{.Line}}</td><td colspan="4"><b>{{.Text}}</b><span class="refs sans">the next word is placed at {{hex3 .Addr}}; nothing is emitted for the addresses skipped</span></td>
+        </tr>{{else}}<tr class="comment">
+          <td class="ln">{{.Line}}</td><td colspan="4">{{.Text}}</td>
+        </tr>{{end}}{{end}}
+      </tbody>{{end}}
+    </table>
+  </div>
+</section>
+{{end}}
+
+<section class="newpage">
+  <h2><span>SAP3 instruction reference</span><small>as simulated</small></h2>
+  <div class="ref">
+    {{range .Reference}}<div class="group">
+      <h3 style="margin-top:0">{{.Title}}</h3>
+      <p>{{.Note}}</p>
+      <table>{{range .Rows}}<tr><td>{{.Form}}</td><td>{{.Effect}}</td></tr>{{end}}</table>
+    </div>{{end}}
+  </div>
+</section>
+
+</body>
+</html>{{end}}

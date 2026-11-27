@@ -1,7 +1,6 @@
 package main
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -22,19 +21,32 @@ func TestScenarioListingMatchesCode(t *testing.T) {
 	if len(s.Listing) != s.codeSize {
 		t.Fatalf("listing %d entries, code %d words", len(s.Listing), s.codeSize)
 	}
-	// every label must appear on the listing line at its address
+	byAddr := map[uint16]listingLine{}
+	for _, l := range s.Listing {
+		if _, dup := byAddr[l.Addr]; dup {
+			t.Fatalf("address %03X appears twice in the listing", l.Addr)
+		}
+		if !s.assembled(l.Addr) {
+			t.Errorf("listing address %03X is outside every segment %v", l.Addr, s.Segments)
+		}
+		byAddr[l.Addr] = l
+	}
+	// A label on assembled code appears on the listing line at its address.
+	// Labels that only mark a position (end of a block, before an ORG) have
+	// no line of their own.
 	for name, addr := range s.Labels {
-		if int(addr) >= s.codeSize {
-			continue // trailing label
+		l, ok := byAddr[addr]
+		if !ok {
+			continue
 		}
 		found := false
-		for _, l := range s.Listing[addr].Labels {
-			if l == name {
+		for _, n := range l.Labels {
+			if n == name {
 				found = true
 			}
 		}
-		if !found {
-			t.Errorf("label %s at %03X not on its listing line %v", name, addr, s.Listing[addr].Labels)
+		if !found && s.assembled(addr) && len(l.Labels) > 0 {
+			t.Errorf("label %s at %03X not on its listing line %v", name, addr, l.Labels)
 		}
 	}
 }
@@ -52,12 +64,22 @@ func TestDebuggerEntryAndDictionary(t *testing.T) {
 		t.Fatal("entry not at instruction boundary")
 	}
 	v := d.buildView()
-	var names []string
-	for _, e := range v.Dict {
-		names = append(names, e.Name)
+	// The dictionary grows as exercises are completed, so check its shape
+	// rather than an exact word list: the sentinel is the head, + is the
+	// oldest entry at address 0, and every name is non-empty in between.
+	if len(v.Dict) < 3 {
+		t.Fatalf("dictionary has %d entries", len(v.Dict))
 	}
-	if got := strings.Join(names, " "); got != " DOUBLE EXIT DROP DUP +" {
-		t.Errorf("dictionary order: %q", got)
+	if first := v.Dict[0]; first.Name != "" || first.Len != 0 {
+		t.Errorf("head of the chain should be the sentinel, got %q", first.Name)
+	}
+	if last := v.Dict[len(v.Dict)-1]; last.Name != "+" || last.Addr != 0 {
+		t.Errorf("oldest entry should be + at address 0, got %q at %03X", last.Name, last.Addr)
+	}
+	for _, e := range v.Dict[1:] {
+		if e.Name == "" {
+			t.Errorf("unnamed entry at %03X in the middle of the chain", e.Addr)
+		}
 	}
 	for _, e := range v.Dict {
 		if e.Name == "DOUBLE" && !e.Colon {

@@ -1,0 +1,1126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SAP3 Forth kernel listing</title>
+<style>
+  @page {
+    size: A4 portrait;
+    margin: 12mm 10mm 14mm 14mm;
+    @bottom-left  { content: "SAP3 Forth kernel · asm\2finterpreter.asm · 2026-11-27"; font: 7pt Helvetica, Arial, sans-serif; color: #777; }
+    @bottom-right { content: counter(page) " / " counter(pages); font: 7pt Helvetica, Arial, sans-serif; color: #777; }
+  }
+  html { font: 8.5pt/1.42 Menlo, Consolas, "DejaVu Sans Mono", monospace; color: #000; }
+  body { margin: 0; }
+  .sans, h1, h2, h3, .desc, .cmt, .refs, td.role, tr.comment td, .meta { font-family: Helvetica, Arial, sans-serif; }
+  h1 { font-size: 15pt; margin: 0 0 1mm; }
+  .meta { font-size: 8pt; color: #555; margin: 0 0 4mm; }
+  h2 { font-size: 11pt; margin: 0 0 1.5mm; padding-bottom: .8mm; border-bottom: .8pt solid #000; display: flex; justify-content: space-between; align-items: baseline; }
+  h2 small { font: 8.5pt Menlo, Consolas, monospace; font-weight: normal; }
+  h3 { font-size: 8.5pt; text-transform: uppercase; letter-spacing: .05em; color: #555; margin: 4mm 0 1mm; }
+  section { margin-bottom: 5mm; }
+  section.newpage { break-before: page; }
+  section.short { break-inside: avoid; }
+  .desc { font-size: 8pt; line-height: 1.35; color: #222; margin: 0 0 1.5mm; }
+
+   
+  .listing { width: 67%; border-right: .4pt solid #999; padding-right: 2mm; }
+  table { border-collapse: collapse; }
+  .listing table { width: 100%; table-layout: fixed; }
+  col.ln { width: 3.2ch; } col.addr { width: 4.2ch; } col.hex { width: 5.2ch; } col.role { width: 4.2ch; }
+  tbody { break-inside: avoid; }
+  tbody:last-child { break-before: avoid; }
+  tbody + tbody tr:first-child td { padding-top: 1.9mm; }
+  td { vertical-align: baseline; padding: 0 .55ch; white-space: nowrap; }
+  td.ln   { color: #999; font-size: 6.5pt; text-align: right; padding-left: 0; }
+  td.addr { font-weight: bold; }
+  td.hex  { color: #444; }
+  td.role { font-size: 6pt; color: #555; text-transform: uppercase; letter-spacing: .04em; }
+  td.src  { white-space: normal; }
+  .src div { display: flex; gap: 1.2ch; }
+  .ins { flex: 0 0 auto; min-width: 20ch; white-space: pre; }
+  .cmt { flex: 1; font-size: 7.5pt; line-height: 1.4; color: #333; }
+  .note { font-family: Menlo, Consolas, monospace; color: #000; }
+  tr.label td { font-weight: bold; padding-top: .8mm; white-space: normal; }
+  .refs { font-size: 6.5pt; font-weight: normal; color: #555; margin-left: 1ch; }
+  tr.comment td { font-size: 7.5pt; font-style: italic; color: #333; white-space: normal; }
+
+   
+  pre.header { font: inherit; margin: 0; white-space: pre-wrap; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 6mm; }
+  .index td, .index th { padding: 0 1.2ch 0 0; text-align: left; font-weight: normal; }
+  .index th { color: #555; font: 7pt Helvetica, Arial, sans-serif; text-transform: uppercase; }
+  .labels { columns: 4; column-gap: 5mm; }
+  .labels div { break-inside: avoid; display: flex; justify-content: space-between; border-bottom: .2pt dotted #bbb; }
+
+   
+  .ref { columns: 2; column-gap: 8mm; }
+  .ref .group { break-inside: avoid; margin-bottom: 3.5mm; }
+  .ref .group p { font: 7.5pt/1.4 Helvetica, Arial, sans-serif; color: #333; margin: 0 0 .8mm; }
+  .ref td { white-space: normal; padding: 0 1.5ch 0 0; }
+  .ref td:first-child { white-space: nowrap; font-weight: bold; width: 14ch; }
+
+  @media screen { body { max-width: 186mm; margin: 10mm auto; } section.newpage { border-top: 1pt dashed #bbb; padding-top: 6mm; } }
+</style>
+</head>
+<body>
+
+<section class="front">
+  <h1>SAP3 Forth kernel</h1>
+  <p class="meta">asm/interpreter.asm · 227 words · printed 2026-11-27 · columns: source line, address, word, role, instruction, comment · right margin is yours</p>
+
+  <h3>From the file header</h3>
+  <pre class="header">SAP3 Forth interpreter — outer loop &#43; WORD &#43; FIND &#43; NUMBER
+
+Memory layout:
+  0x000       : dictionary (grows up; oldest entry LINK = JMP OUTER trampoline)
+  0xD00       : data stack   (grows up; SP lives in X8)
+  0xE01       : CFAOUT       (FIND output: CFA of found word, or 0 on miss)
+  0xE02       : IMMOUT       (FIND output: non-zero if word is IMMEDIATE)
+  0xE10       : WORDBUF      (WORD output / FIND needle / NUMBER input)
+  0xE30       : NUMVAL       (NUMBER output: parsed value)
+  0xE31       : NUMOK        (NUMBER output: non-zero on success)
+  0xE50       : ERRFLAG      (interpreter output: 0 = ok, 1 = unknown token)
+
+Subroutine calling convention:
+  - Called with JMS, return with BRB.
+  - All subroutines MAY clobber A, B, X0..X6.
+  - X7 = return stack pointer; MUST be preserved by all subroutines.
+  - X8 = data stack pointer; MUST be preserved by all subroutines.
+  - X9 = inner interpreter instruction pointer
+
+Sysvars (passed as externals to assembleSAP3Labeled):
+  WORDBUF, CFAOUT, IMMOUT, NUMVAL, NUMOK, ERRFLAG
+
+</pre>
+
+  <div class="two">
+    <div>
+      <h3>Registers</h3>
+      <table class="index">
+        <tr><td><b>A</b></td><td class="sans" style="white-space:normal;font-size:8pt">accumulator; clobbered by every subroutine</td></tr><tr><td><b>B</b></td><td class="sans" style="white-space:normal;font-size:8pt">second ALU operand (LDB, memory operands)</td></tr><tr><td><b>X0</b></td><td class="sans" style="white-space:normal;font-size:8pt">CFA of the word being called (set by NEXT and the outer loop)</td></tr><tr><td><b>X1 to X6</b></td><td class="sans" style="white-space:normal;font-size:8pt">scratch; any subroutine may clobber them</td></tr><tr><td><b>X7</b></td><td class="sans" style="white-space:normal;font-size:8pt">RSP, return stack pointer; base C00, grows up</td></tr><tr><td><b>X8</b></td><td class="sans" style="white-space:normal;font-size:8pt">SP, data stack pointer; base D00, grows up, points at the next free cell</td></tr><tr><td><b>X9</b></td><td class="sans" style="white-space:normal;font-size:8pt">IP, the inner interpreter&#39;s instruction pointer</td></tr><tr><td><b>PC, SC1 to SC3</b></td><td class="sans" style="white-space:normal;font-size:8pt">hardware stack for JMS / JSN / BRB, 4 deep</td></tr>
+      </table>
+    </div>
+    <div>
+      <h3>Dictionary, newest first</h3>
+      <table class="index">
+        <tr><th>word</th><th>header</th><th>CFA</th><th>kind</th></tr>
+        <tr><td><b>(sentinel)</b></td><td>02B</td><td>02D</td><td class="sans" style="font-size:8pt">head marker</td></tr><tr><td><b>DOUBLE</b></td><td>022</td><td>027</td><td class="sans" style="font-size:8pt">colon</td></tr><tr><td><b>EXIT</b></td><td>01A</td><td>01E</td><td class="sans" style="font-size:8pt">primitive</td></tr><tr><td><b>DROP</b></td><td>014</td><td>018</td><td class="sans" style="font-size:8pt">primitive</td></tr><tr><td><b>DUP</b></td><td>00A</td><td>00E</td><td class="sans" style="font-size:8pt">primitive</td></tr><tr><td><b>&#43;</b></td><td>000</td><td>003</td><td class="sans" style="font-size:8pt">primitive</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <h3>Labels by name</h3>
+  <div class="labels">
+    <div><span>DOCOL</span><b>02D</b></div><div><span>DOUBLE</span><b>022</b></div><div><span>DOUBLE_CFA</span><b>027</b></div><div><span>DROP</span><b>014</b></div><div><span>DROP_CFA</span><b>018</b></div><div><span>DUP</span><b>00A</b></div><div><span>DUP_CFA</span><b>00E</b></div><div><span>EIGHT</span><b>0E1</b></div><div><span>EXEC_EXIT</span><b>03B</b></div><div><span>EXEC_THREAD</span><b>03A</b></div><div><span>EXEC_THREAD_PTR</span><b>039</b></div><div><span>EXIT</span><b>01A</b></div><div><span>EXIT_CFA</span><b>01E</b></div><div><span>FIND</span><b>07E</b></div><div><span>F_CONTINUE</span><b>099</b></div><div><span>F_FAIL</span><b>0A5</b></div><div><span>F_FOLLOW</span><b>089</b></div><div><span>F_INNER</span><b>093</b></div><div><span>F_LOOP</span><b>080</b></div><div><span>F_MATCH</span><b>08D</b></div><div><span>F_SCRATCH</span><b>081</b></div><div><span>HEAD</span><b>0E2</b></div><div><span>I_DONE</span><b>04F</b></div><div><span>I_ERROR</span><b>052</b></div><div><span>I_LOOP</span><b>03E</b></div><div><span>I_RSP_INIT</span><b>056</b></div><div><span>I_SP_INIT</span><b>057</b></div><div><span>I_TRY_NUMBER</span><b>048</b></div><div><span>NEXT</span><b>034</b></div><div><span>NUMBER</span><b>0AA</b></div><div><span>N_DIGITFOUND</span><b>0BF</b></div><div><span>N_FAIL</span><b>0DC</b></div><div><span>N_LOOP</span><b>0B1</b></div><div><span>N_LOW</span><b>0B8</b></div><div><span>N_READHIGH</span><b>0CF</b></div><div><span>N_SHIFT</span><b>0D3</b></div><div><span>N_SUCCESS</span><b>0D7</b></div><div><span>N_TEMP</span><b>0C3</b></div><div><span>OUTER</span><b>03C</b></div><div><span>PLUS</span><b>000</b></div><div><span>PLUS_CFA</span><b>003</b></div><div><span>SENTINEL</span><b>02B</b></div><div><span>WB_INIT</span><b>0E0</b></div><div><span>WORD</span><b>058</b></div><div><span>W_END</span><b>07B</b></div><div><span>W_LEAD</span><b>05E</b></div><div><span>W_PREPHIGH</span><b>071</b></div><div><span>W_SHIFT</span><b>072</b></div><div><span>W_START</span><b>065</b></div><div><span>W_STORE</span><b>078</b></div><div><span>W_TEMP</span><b>06E</b></div>
+  </div>
+</section>
+
+
+<section class="newpage">
+  <h2><span>Dictionary, with the jump into outer interpreter as root link</span><small>000–02C</small></h2>
+  
+  <div class="listing">
+    <table>
+      <colgroup><col class="ln"><col class="addr"><col class="hex"><col class="role"><col></colgroup>
+      <tbody>
+        <tr class="label">
+          <td class="ln">26</td><td colspan="4">PLUS:<span class="refs sans">from cell@00A</span></td>
+        </tr><tr>
+          <td class="ln">27</td><td class="addr">000</td><td class="hex">603C</td><td class="role">link</td>
+          <td class="src"><div><span class="ins">JMP {OUTER}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">28</td><td class="addr">001</td><td class="hex">0001</td><td class="role">len</td>
+          <td class="src"><div><span class="ins">0x1</span><span class="cmt"><span class="note">length 1</span></span></div></td>
+        </tr><tr>
+          <td class="ln">29</td><td class="addr">002</td><td class="hex">2B00</td><td class="role">name</td>
+          <td class="src"><div><span class="ins">0x2B00</span><span class="cmt"><span class="note">&#34;&#43;&#34;</span></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">30</td><td colspan="4">PLUS_CFA:<span class="refs sans">from cell@029</span></td>
+        </tr><tr>
+          <td class="ln">31</td><td class="addr">003</td><td class="hex">F380</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DEX 8</span><span class="cmt">SP--</span></div></td>
+        </tr><tr>
+          <td class="ln">32</td><td class="addr">004</td><td class="hex">EB80</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 8</span><span class="cmt">A = top of stack</span></div></td>
+        </tr><tr>
+          <td class="ln">33</td><td class="addr">005</td><td class="hex">F380</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DEX 8</span><span class="cmt">SP--</span></div></td>
+        </tr><tr>
+          <td class="ln">34</td><td class="addr">006</td><td class="hex">EC80</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ADN 8</span><span class="cmt">add</span></div></td>
+        </tr><tr>
+          <td class="ln">35</td><td class="addr">007</td><td class="hex">EE80</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STN 8</span><span class="cmt">store</span></div></td>
+        </tr><tr>
+          <td class="ln">36</td><td class="addr">008</td><td class="hex">F480</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 8</span><span class="cmt">SP&#43;&#43;</span></div></td>
+        </tr><tr>
+          <td class="ln">37</td><td class="addr">009</td><td class="hex">FC00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">BRB</span><span class="cmt"></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">38</td><td colspan="4">DUP:<span class="refs sans">from cell@014</span></td>
+        </tr><tr>
+          <td class="ln">39</td><td class="addr">00A</td><td class="hex">0000</td><td class="role">link</td>
+          <td class="src"><div><span class="ins">0x{PLUS}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">40</td><td class="addr">00B</td><td class="hex">0003</td><td class="role">len</td>
+          <td class="src"><div><span class="ins">0x3</span><span class="cmt"><span class="note">length 3</span></span></div></td>
+        </tr><tr>
+          <td class="ln">41</td><td class="addr">00C</td><td class="hex">4455</td><td class="role">name</td>
+          <td class="src"><div><span class="ins">0x4455</span><span class="cmt"><span class="note">&#34;DU&#34;</span></span></div></td>
+        </tr><tr>
+          <td class="ln">42</td><td class="addr">00D</td><td class="hex">5000</td><td class="role">name</td>
+          <td class="src"><div><span class="ins">0x5000</span><span class="cmt"><span class="note">&#34;P&#34;</span></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">43</td><td colspan="4">DUP_CFA:<span class="refs sans">from cell@028</span></td>
+        </tr><tr>
+          <td class="ln">44</td><td class="addr">00E</td><td class="hex">F380</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DEX 8</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">45</td><td class="addr">00F</td><td class="hex">EB80</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 8</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">46</td><td class="addr">010</td><td class="hex">F480</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 8</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">47</td><td class="addr">011</td><td class="hex">EE80</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STN 8</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">48</td><td class="addr">012</td><td class="hex">F480</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 8</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">49</td><td class="addr">013</td><td class="hex">FC00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">BRB</span><span class="cmt"></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">50</td><td colspan="4">DROP:<span class="refs sans">from cell@01A</span></td>
+        </tr><tr>
+          <td class="ln">51</td><td class="addr">014</td><td class="hex">000A</td><td class="role">link</td>
+          <td class="src"><div><span class="ins">0x{DUP}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">52</td><td class="addr">015</td><td class="hex">0004</td><td class="role">len</td>
+          <td class="src"><div><span class="ins">0x4</span><span class="cmt"><span class="note">length 4</span></span></div></td>
+        </tr><tr>
+          <td class="ln">53</td><td class="addr">016</td><td class="hex">4452</td><td class="role">name</td>
+          <td class="src"><div><span class="ins">0x4452</span><span class="cmt"><span class="note">&#34;DR&#34;</span></span></div></td>
+        </tr><tr>
+          <td class="ln">54</td><td class="addr">017</td><td class="hex">4F50</td><td class="role">name</td>
+          <td class="src"><div><span class="ins">0x4F50</span><span class="cmt"><span class="note">&#34;OP&#34;</span></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">55</td><td colspan="4">DROP_CFA:</td>
+        </tr><tr>
+          <td class="ln">56</td><td class="addr">018</td><td class="hex">F380</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DEX 8</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">57</td><td class="addr">019</td><td class="hex">FC00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">BRB</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">59</td><td colspan="4">EXIT:<span class="refs sans">from cell@022</span></td>
+        </tr><tr>
+          <td class="ln">60</td><td class="addr">01A</td><td class="hex">0014</td><td class="role">link</td>
+          <td class="src"><div><span class="ins">0x{DROP}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">61</td><td class="addr">01B</td><td class="hex">0004</td><td class="role">len</td>
+          <td class="src"><div><span class="ins">0x4</span><span class="cmt"><span class="note">length 4</span></span></div></td>
+        </tr><tr>
+          <td class="ln">62</td><td class="addr">01C</td><td class="hex">4558</td><td class="role">name</td>
+          <td class="src"><div><span class="ins">0x4558</span><span class="cmt"><span class="note">&#34;EX&#34;</span></span></div></td>
+        </tr><tr>
+          <td class="ln">63</td><td class="addr">01D</td><td class="hex">4954</td><td class="role">name</td>
+          <td class="src"><div><span class="ins">0x4954</span><span class="cmt"><span class="note">&#34;IT&#34;</span></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">64</td><td colspan="4">EXIT_CFA:<span class="refs sans">from cell@02A</span></td>
+        </tr><tr>
+          <td class="ln">65</td><td class="addr">01E</td><td class="hex">F370</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DEX 7</span><span class="cmt">RSP--</span></div></td>
+        </tr><tr>
+          <td class="ln">66</td><td class="addr">01F</td><td class="hex">EB70</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 7</span><span class="cmt">A = saved IP</span></div></td>
+        </tr><tr>
+          <td class="ln">67</td><td class="addr">020</td><td class="hex">F290</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 9</span><span class="cmt">X9 = saved IP (restore caller&#39;s thread pointer)</span></div></td>
+        </tr><tr>
+          <td class="ln">68</td><td class="addr">021</td><td class="hex">FC00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">BRB</span><span class="cmt">return to NEXT loop</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="comment">
+          <td class="ln">70</td><td colspan="4">: DOUBLE DUP &#43; ;</td>
+        </tr><tr class="label">
+          <td class="ln">71</td><td colspan="4">DOUBLE:<span class="refs sans">from cell@02B</span></td>
+        </tr><tr>
+          <td class="ln">72</td><td class="addr">022</td><td class="hex">001A</td><td class="role">link</td>
+          <td class="src"><div><span class="ins">0x{EXIT}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">73</td><td class="addr">023</td><td class="hex">0006</td><td class="role">len</td>
+          <td class="src"><div><span class="ins">0x6</span><span class="cmt"><span class="note">length 6</span></span></div></td>
+        </tr><tr>
+          <td class="ln">74</td><td class="addr">024</td><td class="hex">444F</td><td class="role">name</td>
+          <td class="src"><div><span class="ins">0x444F</span><span class="cmt"><span class="note">&#34;DO&#34;</span></span></div></td>
+        </tr><tr>
+          <td class="ln">75</td><td class="addr">025</td><td class="hex">5542</td><td class="role">name</td>
+          <td class="src"><div><span class="ins">0x5542</span><span class="cmt"><span class="note">&#34;UB&#34;</span></span></div></td>
+        </tr><tr>
+          <td class="ln">76</td><td class="addr">026</td><td class="hex">4C45</td><td class="role">name</td>
+          <td class="src"><div><span class="ins">0x4C45</span><span class="cmt"><span class="note">&#34;LE&#34;</span></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">77</td><td colspan="4">DOUBLE_CFA:</td>
+        </tr><tr>
+          <td class="ln">78</td><td class="addr">027</td><td class="hex">602D</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {DOCOL}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">79</td><td class="addr">028</td><td class="hex">000E</td><td class="role">ptr</td>
+          <td class="src"><div><span class="ins">0x{DUP_CFA}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">80</td><td class="addr">029</td><td class="hex">0003</td><td class="role">ptr</td>
+          <td class="src"><div><span class="ins">0x{PLUS_CFA}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">81</td><td class="addr">02A</td><td class="hex">001E</td><td class="role">ptr</td>
+          <td class="src"><div><span class="ins">0x{EXIT_CFA}</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">83</td><td colspan="4">SENTINEL:<span class="refs sans">from cell@0E2</span></td>
+        </tr><tr>
+          <td class="ln">84</td><td class="addr">02B</td><td class="hex">0022</td><td class="role">link</td>
+          <td class="src"><div><span class="ins">0x{DOUBLE}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">85</td><td class="addr">02C</td><td class="hex">0000</td><td class="role">len</td>
+          <td class="src"><div><span class="ins">0x0</span><span class="cmt"><span class="note">length 0</span></span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="short">
+  <h2><span>DOCOL — entered via JMP {DOCOL} in a colon word&#39;s CFA slot.</span><small>02D–033</small></h2>
+  <p class="desc">X0 = CFA address (JMP {DOCOL} lives here; body = X0&#43;1).<br>X9 = caller&#39;s IP (will be saved on return stack).<br></p>
+  <div class="listing">
+    <table>
+      <colgroup><col class="ln"><col class="addr"><col class="hex"><col class="role"><col></colgroup>
+      <tbody>
+        <tr class="label">
+          <td class="ln">92</td><td colspan="4">DOCOL:<span class="refs sans">from JMP@027</span></td>
+        </tr><tr>
+          <td class="ln">93</td><td class="addr">02D</td><td class="hex">F290</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 9</span><span class="cmt">A = caller&#39;s IP, X9 = old A (garbage)</span></div></td>
+        </tr><tr>
+          <td class="ln">94</td><td class="addr">02E</td><td class="hex">EE70</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STN 7</span><span class="cmt">*RSP = caller&#39;s IP</span></div></td>
+        </tr><tr>
+          <td class="ln">95</td><td class="addr">02F</td><td class="hex">F470</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 7</span><span class="cmt">RSP&#43;&#43;</span></div></td>
+        </tr><tr>
+          <td class="ln">96</td><td class="addr">030</td><td class="hex">F400</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 0</span><span class="cmt">X0 = body start (CFA_addr &#43; 1)</span></div></td>
+        </tr><tr>
+          <td class="ln">97</td><td class="addr">031</td><td class="hex">F200</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 0</span><span class="cmt">A = body start, X0 = caller&#39;s IP</span></div></td>
+        </tr><tr>
+          <td class="ln">98</td><td class="addr">032</td><td class="hex">F290</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 9</span><span class="cmt">X9 = body start, A = garbage</span></div></td>
+        </tr><tr>
+          <td class="ln">99</td><td class="addr">033</td><td class="hex">FC00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">BRB</span><span class="cmt">return to NEXT</span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="short">
+  <h2><span>NEXT — the inner interpreter dispatch loop.</span><small>034–03B</small></h2>
+  <p class="desc">Fetches the next CFA from *IP, advances IP, calls the CFA.<br>Primitives end with BRB; colon words go through DOCOL/EXIT.<br></p>
+  <div class="listing">
+    <table>
+      <colgroup><col class="ln"><col class="addr"><col class="hex"><col class="role"><col></colgroup>
+      <tbody>
+        <tr class="label">
+          <td class="ln">106</td><td colspan="4">NEXT:<span class="refs sans">from JMP@038, JMP@047</span></td>
+        </tr><tr>
+          <td class="ln">107</td><td class="addr">034</td><td class="hex">EB90</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 9</span><span class="cmt">A = *IP = next CFA address</span></div></td>
+        </tr><tr>
+          <td class="ln">108</td><td class="addr">035</td><td class="hex">F490</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 9</span><span class="cmt">IP&#43;&#43;</span></div></td>
+        </tr><tr>
+          <td class="ln">109</td><td class="addr">036</td><td class="hex">F200</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 0</span><span class="cmt">X0 = CFA</span></div></td>
+        </tr><tr>
+          <td class="ln">110</td><td class="addr">037</td><td class="hex">EF00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JSN 0</span><span class="cmt">execute CFA; word returns via BRB</span></div></td>
+        </tr><tr>
+          <td class="ln">111</td><td class="addr">038</td><td class="hex">6034</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {NEXT}</span><span class="cmt">loop</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="comment">
+          <td class="ln">113</td><td colspan="4">Sentinel thread: the outer loop sets IP here before EXECUTE.</td>
+        </tr><tr class="comment">
+          <td class="ln">114</td><td colspan="4">When EXIT pops back to this IP, NEXT fetches EXEC_EXIT and</td>
+        </tr><tr class="comment">
+          <td class="ln">115</td><td colspan="4">jumps to it, returning control to the outer interpret loop.</td>
+        </tr><tr class="label">
+          <td class="ln">116</td><td colspan="4">EXEC_THREAD_PTR:<span class="refs sans">from LDX@045</span></td>
+        </tr><tr>
+          <td class="ln">117</td><td class="addr">039</td><td class="hex">003A</td><td class="role">ptr</td>
+          <td class="src"><div><span class="ins">0x{EXEC_THREAD}</span><span class="cmt">value = address of EXEC_THREAD (loaded by LDX)</span></div></td>
+        </tr><tr class="label">
+          <td class="ln">118</td><td colspan="4">EXEC_THREAD:<span class="refs sans">from cell@039</span></td>
+        </tr><tr>
+          <td class="ln">119</td><td class="addr">03A</td><td class="hex">003B</td><td class="role">ptr</td>
+          <td class="src"><div><span class="ins">0x{EXEC_EXIT}</span><span class="cmt">sentinel CFA: one-element thread</span></div></td>
+        </tr><tr class="label">
+          <td class="ln">120</td><td colspan="4">EXEC_EXIT:<span class="refs sans">from cell@03A</span></td>
+        </tr><tr>
+          <td class="ln">121</td><td class="addr">03B</td><td class="hex">603E</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {I_LOOP}</span><span class="cmt">return to outer loop</span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="newpage">
+  <h2><span>Outer interpreter loop</span><small>03C–057</small></h2>
+  <p class="desc">NOTE: WB_INIT and EIGHT need to fit on same page!<br></p>
+  <div class="listing">
+    <table>
+      <colgroup><col class="ln"><col class="addr"><col class="hex"><col class="role"><col></colgroup>
+      <tbody>
+        <tr class="label">
+          <td class="ln">127</td><td colspan="4">OUTER:<span class="refs sans">from JMP@000</span></td>
+        </tr><tr>
+          <td class="ln">128</td><td class="addr">03C</td><td class="hex">5756</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 7,{:I_RSP_INIT}</span><span class="cmt">X7 = return stack base (RSP)</span></div></td>
+        </tr><tr>
+          <td class="ln">129</td><td class="addr">03D</td><td class="hex">5857</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 8,{:I_SP_INIT}</span><span class="cmt">X8 = data stack base (DSP)</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">131</td><td colspan="4">I_LOOP:<span class="refs sans">from JMP@03B, JMP@04E</span></td>
+        </tr><tr>
+          <td class="ln">132</td><td class="addr">03E</td><td class="hex">B058</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMS {WORD}</span><span class="cmt">tokenise next word into WORDBUF</span></div></td>
+        </tr><tr>
+          <td class="ln">133</td><td class="addr">03F</td><td class="hex">0E10</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDA {WORDBUF}</span><span class="cmt">load length</span></div></td>
+        </tr><tr>
+          <td class="ln">134</td><td class="addr">040</td><td class="hex">804F</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAZ {I_DONE}</span><span class="cmt">length=0 → EOF, clean exit</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr>
+          <td class="ln">136</td><td class="addr">041</td><td class="hex">B07E</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMS {FIND}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">137</td><td class="addr">042</td><td class="hex">0E01</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDA {CFAOUT}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">138</td><td class="addr">043</td><td class="hex">8048</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAZ {I_TRY_NUMBER}</span><span class="cmt">miss → try interpreting as a number</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr>
+          <td class="ln">140</td><td class="addr">044</td><td class="hex">F200</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 0</span><span class="cmt">X0 = CFA</span></div></td>
+        </tr><tr>
+          <td class="ln">141</td><td class="addr">045</td><td class="hex">5939</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 9,{:EXEC_THREAD_PTR}</span><span class="cmt">X9 = address of EXEC_THREAD (sentinel IP)</span></div></td>
+        </tr><tr>
+          <td class="ln">142</td><td class="addr">046</td><td class="hex">EF00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JSN 0</span><span class="cmt">execute CFA; returns to JMP {NEXT}</span></div></td>
+        </tr><tr>
+          <td class="ln">143</td><td class="addr">047</td><td class="hex">6034</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {NEXT}</span><span class="cmt">dispatch via NEXT loop</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">145</td><td colspan="4">I_TRY_NUMBER:<span class="refs sans">from JAZ@043</span></td>
+        </tr><tr>
+          <td class="ln">146</td><td class="addr">048</td><td class="hex">B0AA</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMS {NUMBER}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">147</td><td class="addr">049</td><td class="hex">0E31</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDA {NUMOK}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">148</td><td class="addr">04A</td><td class="hex">8052</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAZ {I_ERROR}</span><span class="cmt">neither word nor number</span></div></td>
+        </tr><tr>
+          <td class="ln">149</td><td class="addr">04B</td><td class="hex">0E30</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDA {NUMVAL}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">150</td><td class="addr">04C</td><td class="hex">EE80</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STN 8</span><span class="cmt">*SP = value</span></div></td>
+        </tr><tr>
+          <td class="ln">151</td><td class="addr">04D</td><td class="hex">F480</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 8</span><span class="cmt">SP&#43;&#43;</span></div></td>
+        </tr><tr>
+          <td class="ln">152</td><td class="addr">04E</td><td class="hex">603E</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {I_LOOP}</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">154</td><td colspan="4">I_DONE:<span class="refs sans">from JAZ@040</span></td>
+        </tr><tr>
+          <td class="ln">155</td><td class="addr">04F</td><td class="hex">F100</td><td class="role"></td>
+          <td class="src"><div><span class="ins">CLA</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">156</td><td class="addr">050</td><td class="hex">3E50</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {ERRFLAG}</span><span class="cmt">ERRFLAG = 0 (success)</span></div></td>
+        </tr><tr>
+          <td class="ln">157</td><td class="addr">051</td><td class="hex">FF00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">HLT</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">159</td><td colspan="4">I_ERROR:<span class="refs sans">from JAZ@04A</span></td>
+        </tr><tr>
+          <td class="ln">160</td><td class="addr">052</td><td class="hex">E400</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">161</td><td class="addr">053</td><td class="hex">0001</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x1</span><span class="cmt"><span class="note">= 1</span></span></div></td>
+        </tr><tr>
+          <td class="ln">162</td><td class="addr">054</td><td class="hex">3E50</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {ERRFLAG}</span><span class="cmt">ERRFLAG = 1 (unknown token)</span></div></td>
+        </tr><tr>
+          <td class="ln">163</td><td class="addr">055</td><td class="hex">FF00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">HLT</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">165</td><td colspan="4">I_RSP_INIT:<span class="refs sans">from LDX@03C</span></td>
+        </tr><tr>
+          <td class="ln">166</td><td class="addr">056</td><td class="hex">0C00</td><td class="role">data</td>
+          <td class="src"><div><span class="ins">0xC00</span><span class="cmt"><span class="note">= 3072</span> · return stack base (X7 = RSP)</span></div></td>
+        </tr><tr class="label">
+          <td class="ln">167</td><td colspan="4">I_SP_INIT:<span class="refs sans">from LDX@03D</span></td>
+        </tr><tr>
+          <td class="ln">168</td><td class="addr">057</td><td class="hex">0D00</td><td class="role">data</td>
+          <td class="src"><div><span class="ins">0xD00</span><span class="cmt"><span class="note">= 3328</span> · data stack base (X8 = DSP)</span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="newpage">
+  <h2><span>WORD — reads INP 1, writes WORDBUF</span><small>058–07D</small></h2>
+  <p class="desc">Preserved: X8 (SP).  Clobbers: X0..X7, A.<br>Output: WORDBUF[0] = byte-length (0 = EOF), WORDBUF[1..] = packed name.<br></p>
+  <div class="listing">
+    <table>
+      <colgroup><col class="ln"><col class="addr"><col class="hex"><col class="role"><col></colgroup>
+      <tbody>
+        <tr class="label">
+          <td class="ln">176</td><td colspan="4">WORD:<span class="refs sans">from JMS@03E</span></td>
+        </tr><tr>
+          <td class="ln">177</td><td class="addr">058</td><td class="hex">F100</td><td class="role"></td>
+          <td class="src"><div><span class="ins">CLA</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">178</td><td class="addr">059</td><td class="hex">F200</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 0</span><span class="cmt">X0 = byte length counter</span></div></td>
+        </tr><tr>
+          <td class="ln">179</td><td class="addr">05A</td><td class="hex">F100</td><td class="role"></td>
+          <td class="src"><div><span class="ins">CLA</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">180</td><td class="addr">05B</td><td class="hex">F210</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 1</span><span class="cmt">X1 = high/low mode (0=high, -1=low)</span></div></td>
+        </tr><tr>
+          <td class="ln">181</td><td class="addr">05C</td><td class="hex">52E0</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 2,{:WB_INIT}</span><span class="cmt">X2 = write cursor (name words)</span></div></td>
+        </tr><tr>
+          <td class="ln">182</td><td class="addr">05D</td><td class="hex">53E0</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 3,{:WB_INIT}</span><span class="cmt">X3 = points at WORDBUF[0] (length slot)</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">184</td><td colspan="4">W_LEAD:<span class="refs sans">from JAM@062</span></td>
+        </tr><tr>
+          <td class="ln">185</td><td class="addr">05E</td><td class="hex">FD10</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INP 1</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">186</td><td class="addr">05F</td><td class="hex">807B</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAZ {W_END}</span><span class="cmt">input 0 = EOF</span></div></td>
+        </tr><tr>
+          <td class="ln">187</td><td class="addr">060</td><td class="hex">E600</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SBM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">188</td><td class="addr">061</td><td class="hex">0021</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x21</span><span class="cmt"><span class="note">= 33 &#39;!&#39;</span></span></div></td>
+        </tr><tr>
+          <td class="ln">189</td><td class="addr">062</td><td class="hex">705E</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAM {W_LEAD}</span><span class="cmt">c &lt; 0x21 → skip leading whitespace</span></div></td>
+        </tr><tr>
+          <td class="ln">190</td><td class="addr">063</td><td class="hex">E500</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ADM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">191</td><td class="addr">064</td><td class="hex">0021</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x21</span><span class="cmt"><span class="note">= 33 &#39;!&#39;</span> · restore A</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">193</td><td colspan="4">W_START:<span class="refs sans">from JMP@07A</span></td>
+        </tr><tr>
+          <td class="ln">194</td><td class="addr">065</td><td class="hex">807B</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAZ {W_END}</span><span class="cmt">c == 0 (EOF after leading skip) → done</span></div></td>
+        </tr><tr>
+          <td class="ln">195</td><td class="addr">066</td><td class="hex">E600</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SBM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">196</td><td class="addr">067</td><td class="hex">0021</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x21</span><span class="cmt"><span class="note">= 33 &#39;!&#39;</span></span></div></td>
+        </tr><tr>
+          <td class="ln">197</td><td class="addr">068</td><td class="hex">707B</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAM {W_END}</span><span class="cmt">c &lt; 0x21 → delimiter ends token (consumed)</span></div></td>
+        </tr><tr>
+          <td class="ln">198</td><td class="addr">069</td><td class="hex">E500</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ADM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">199</td><td class="addr">06A</td><td class="hex">0021</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x21</span><span class="cmt"><span class="note">= 33 &#39;!&#39;</span> · restore A</span></div></td>
+        </tr><tr>
+          <td class="ln">200</td><td class="addr">06B</td><td class="hex">F400</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 0</span><span class="cmt">length&#43;&#43;</span></div></td>
+        </tr><tr>
+          <td class="ln">201</td><td class="addr">06C</td><td class="hex">A171</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JIZ 1,{:W_PREPHIGH}</span><span class="cmt">X1==0 → this char goes in high byte</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="comment">
+          <td class="ln">203</td><td colspan="4">W_PREPLOW — char goes in low byte; OR into W_TEMP cell</td>
+        </tr><tr>
+          <td class="ln">204</td><td class="addr">06D</td><td class="hex">E800</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ORM</span><span class="cmt"></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">205</td><td colspan="4">W_TEMP:<span class="refs sans">from STA@075</span></td>
+        </tr><tr>
+          <td class="ln">206</td><td class="addr">06E</td><td class="hex">0000</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x0</span><span class="cmt"><span class="note">= 0</span> · inline immediate cell; STA {W_TEMP} writes high byte here</span></div></td>
+        </tr><tr>
+          <td class="ln">207</td><td class="addr">06F</td><td class="hex">F310</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DEX 1</span><span class="cmt">X1 = -1 (next char will be high)</span></div></td>
+        </tr><tr>
+          <td class="ln">208</td><td class="addr">070</td><td class="hex">6078</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {W_STORE}</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">210</td><td colspan="4">W_PREPHIGH:<span class="refs sans">from JIZ@06C</span></td>
+        </tr><tr>
+          <td class="ln">211</td><td class="addr">071</td><td class="hex">54E1</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 4,{:EIGHT}</span><span class="cmt">shift-counter = 8</span></div></td>
+        </tr><tr class="label">
+          <td class="ln">212</td><td colspan="4">W_SHIFT:<span class="refs sans">from JMP@074</span></td>
+        </tr><tr>
+          <td class="ln">213</td><td class="addr">072</td><td class="hex">E000</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SHL</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">214</td><td class="addr">073</td><td class="hex">C400</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DSZ 4</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">215</td><td class="addr">074</td><td class="hex">6072</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {W_SHIFT}</span><span class="cmt">A = char &lt;&lt; 8</span></div></td>
+        </tr><tr>
+          <td class="ln">216</td><td class="addr">075</td><td class="hex">306E</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {W_TEMP}</span><span class="cmt">save high-byte-shifted value for OR below</span></div></td>
+        </tr><tr>
+          <td class="ln">217</td><td class="addr">076</td><td class="hex">F420</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 2</span><span class="cmt">advance word cursor</span></div></td>
+        </tr><tr>
+          <td class="ln">218</td><td class="addr">077</td><td class="hex">F410</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 1</span><span class="cmt">X1 = 1 (parity: next is low byte, but fall through flips)</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">220</td><td colspan="4">W_STORE:<span class="refs sans">from JMP@070</span></td>
+        </tr><tr>
+          <td class="ln">221</td><td class="addr">078</td><td class="hex">EE20</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STN 2</span><span class="cmt">*X2 = A (packed word)</span></div></td>
+        </tr><tr>
+          <td class="ln">222</td><td class="addr">079</td><td class="hex">FD10</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INP 1</span><span class="cmt">read next char</span></div></td>
+        </tr><tr>
+          <td class="ln">223</td><td class="addr">07A</td><td class="hex">6065</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {W_START}</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">225</td><td colspan="4">W_END:<span class="refs sans">from JAZ@05F, JAZ@065, JAM@068</span></td>
+        </tr><tr>
+          <td class="ln">226</td><td class="addr">07B</td><td class="hex">F200</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 0</span><span class="cmt">A = length</span></div></td>
+        </tr><tr>
+          <td class="ln">227</td><td class="addr">07C</td><td class="hex">EE30</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STN 3</span><span class="cmt">WORDBUF[0] = length</span></div></td>
+        </tr><tr>
+          <td class="ln">228</td><td class="addr">07D</td><td class="hex">FC00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">BRB</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="newpage">
+  <h2><span>FIND — looks up WORDBUF in the dictionary starting from HEAD</span><small>07E–0A9</small></h2>
+  <p class="desc">Preserved: X8 (SP).  Clobbers: X3..X6, A.<br>Output: CFAOUT = CFA address (0 on miss), IMMOUT = non-zero if IMMEDIATE.<br></p>
+  <div class="listing">
+    <table>
+      <colgroup><col class="ln"><col class="addr"><col class="hex"><col class="role"><col></colgroup>
+      <tbody>
+        <tr class="label">
+          <td class="ln">236</td><td colspan="4">FIND:<span class="refs sans">from JMS@041</span></td>
+        </tr><tr>
+          <td class="ln">237</td><td class="addr">07E</td><td class="hex">54E0</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 4,{:WB_INIT}</span><span class="cmt">X4 = WORDBUF address (needle length at *X4)</span></div></td>
+        </tr><tr>
+          <td class="ln">238</td><td class="addr">07F</td><td class="hex">00E2</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDA {HEAD}</span><span class="cmt">A = address of sentinel (newest entry)</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">240</td><td colspan="4">F_LOOP:<span class="refs sans">from JMP@08C</span></td>
+        </tr><tr>
+          <td class="ln">241</td><td class="addr">080</td><td class="hex">E700</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STM</span><span class="cmt"></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">242</td><td colspan="4">F_SCRATCH:<span class="refs sans">from LDX@082, LDX@089, LDX@09E</span></td>
+        </tr><tr>
+          <td class="ln">243</td><td class="addr">081</td><td class="hex">0000</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x0</span><span class="cmt"><span class="note">= 0</span> · scratch cell: current entry address</span></div></td>
+        </tr><tr>
+          <td class="ln">244</td><td class="addr">082</td><td class="hex">5581</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 5,{:F_SCRATCH}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">245</td><td class="addr">083</td><td class="hex">F450</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 5</span><span class="cmt">X5 → length/flags word</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr>
+          <td class="ln">247</td><td class="addr">084</td><td class="hex">EB50</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 5</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">248</td><td class="addr">085</td><td class="hex">E900</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ANM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">249</td><td class="addr">086</td><td class="hex">7FFF</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x7FFF</span><span class="cmt"><span class="note">= 32767</span> · mask off IMMEDIATE bit</span></div></td>
+        </tr><tr>
+          <td class="ln">250</td><td class="addr">087</td><td class="hex">ED40</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SBN 4</span><span class="cmt">compare entry length vs needle length</span></div></td>
+        </tr><tr>
+          <td class="ln">251</td><td class="addr">088</td><td class="hex">808D</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAZ {F_MATCH}</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">253</td><td colspan="4">F_FOLLOW:<span class="refs sans">from JMP@098</span></td>
+        </tr><tr>
+          <td class="ln">254</td><td class="addr">089</td><td class="hex">5581</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 5,{:F_SCRATCH}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">255</td><td class="addr">08A</td><td class="hex">A5A5</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JIZ 5,{:F_FAIL}</span><span class="cmt">entry address was 0 → end of chain, not found</span></div></td>
+        </tr><tr>
+          <td class="ln">256</td><td class="addr">08B</td><td class="hex">EB50</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 5</span><span class="cmt">follow LINK field</span></div></td>
+        </tr><tr>
+          <td class="ln">257</td><td class="addr">08C</td><td class="hex">6080</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {F_LOOP}</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">259</td><td colspan="4">F_MATCH:<span class="refs sans">from JAZ@088</span></td>
+        </tr><tr>
+          <td class="ln">260</td><td class="addr">08D</td><td class="hex">56E0</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 6,{:WB_INIT}</span><span class="cmt">X6 = WORDBUF address (needle)</span></div></td>
+        </tr><tr>
+          <td class="ln">261</td><td class="addr">08E</td><td class="hex">EB60</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 6</span><span class="cmt">A = needle length</span></div></td>
+        </tr><tr>
+          <td class="ln">262</td><td class="addr">08F</td><td class="hex">E500</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ADM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">263</td><td class="addr">090</td><td class="hex">0001</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x1</span><span class="cmt"><span class="note">= 1</span></span></div></td>
+        </tr><tr>
+          <td class="ln">264</td><td class="addr">091</td><td class="hex">E100</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SHR</span><span class="cmt">A = ceil(length/2) = number of name words to compare</span></div></td>
+        </tr><tr>
+          <td class="ln">265</td><td class="addr">092</td><td class="hex">F230</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 3</span><span class="cmt">X3 = comparison counter</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">267</td><td colspan="4">F_INNER:<span class="refs sans">from JMP@09A</span></td>
+        </tr><tr>
+          <td class="ln">268</td><td class="addr">093</td><td class="hex">F450</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 5</span><span class="cmt">X5 → next name word in dict entry</span></div></td>
+        </tr><tr>
+          <td class="ln">269</td><td class="addr">094</td><td class="hex">F460</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 6</span><span class="cmt">X6 → next name word in WORDBUF</span></div></td>
+        </tr><tr>
+          <td class="ln">270</td><td class="addr">095</td><td class="hex">EB50</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 5</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">271</td><td class="addr">096</td><td class="hex">ED60</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SBN 6</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">272</td><td class="addr">097</td><td class="hex">8099</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAZ {F_CONTINUE}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">273</td><td class="addr">098</td><td class="hex">6089</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {F_FOLLOW}</span><span class="cmt">mismatch → this entry fails, keep searching</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">275</td><td colspan="4">F_CONTINUE:<span class="refs sans">from JAZ@097</span></td>
+        </tr><tr>
+          <td class="ln">276</td><td class="addr">099</td><td class="hex">C300</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DSZ 3</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">277</td><td class="addr">09A</td><td class="hex">6093</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {F_INNER}</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="comment">
+          <td class="ln">279</td><td colspan="4">F_SUCCESS (fall-through from F_CONTINUE)</td>
+        </tr><tr>
+          <td class="ln">280</td><td class="addr">09B</td><td class="hex">F450</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 5</span><span class="cmt">X5 → CFA</span></div></td>
+        </tr><tr>
+          <td class="ln">281</td><td class="addr">09C</td><td class="hex">F250</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 5</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">282</td><td class="addr">09D</td><td class="hex">3E01</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {CFAOUT}</span><span class="cmt">write CFA</span></div></td>
+        </tr><tr>
+          <td class="ln">283</td><td class="addr">09E</td><td class="hex">5581</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 5,{:F_SCRATCH}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">284</td><td class="addr">09F</td><td class="hex">F450</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 5</span><span class="cmt">X5 → length/flags word</span></div></td>
+        </tr><tr>
+          <td class="ln">285</td><td class="addr">0A0</td><td class="hex">EB50</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 5</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">286</td><td class="addr">0A1</td><td class="hex">E900</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ANM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">287</td><td class="addr">0A2</td><td class="hex">8000</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x8000</span><span class="cmt"><span class="note">= 32768</span> · extract IMMEDIATE flag</span></div></td>
+        </tr><tr>
+          <td class="ln">288</td><td class="addr">0A3</td><td class="hex">3E02</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {IMMOUT}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">289</td><td class="addr">0A4</td><td class="hex">FC00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">BRB</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">291</td><td colspan="4">F_FAIL:<span class="refs sans">from JIZ@08A</span></td>
+        </tr><tr>
+          <td class="ln">292</td><td class="addr">0A5</td><td class="hex">F100</td><td class="role"></td>
+          <td class="src"><div><span class="ins">CLA</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">293</td><td class="addr">0A6</td><td class="hex">3E01</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {CFAOUT}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">294</td><td class="addr">0A7</td><td class="hex">F100</td><td class="role"></td>
+          <td class="src"><div><span class="ins">CLA</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">295</td><td class="addr">0A8</td><td class="hex">3E02</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {IMMOUT}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">296</td><td class="addr">0A9</td><td class="hex">FC00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">BRB</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="newpage">
+  <h2><span>NUMBER — parse WORDBUF as an unsigned decimal integer</span><small>0AA–0DF</small></h2>
+  <p class="desc">Preserved: X8 (SP).  Clobbers: X0..X4, A.<br>Output: NUMVAL = parsed value (0 on failure), NUMOK = non-zero on success.<br></p>
+  <div class="listing">
+    <table>
+      <colgroup><col class="ln"><col class="addr"><col class="hex"><col class="role"><col></colgroup>
+      <tbody>
+        <tr class="label">
+          <td class="ln">304</td><td colspan="4">NUMBER:<span class="refs sans">from JMS@048</span></td>
+        </tr><tr>
+          <td class="ln">305</td><td class="addr">0AA</td><td class="hex">50E0</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 0,{:WB_INIT}</span><span class="cmt">X0 = WORDBUF pointer</span></div></td>
+        </tr><tr>
+          <td class="ln">306</td><td class="addr">0AB</td><td class="hex">F100</td><td class="role"></td>
+          <td class="src"><div><span class="ins">CLA</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">307</td><td class="addr">0AC</td><td class="hex">F210</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 1</span><span class="cmt">X1 = high/low read mode (0=high, -1=low)</span></div></td>
+        </tr><tr>
+          <td class="ln">308</td><td class="addr">0AD</td><td class="hex">F100</td><td class="role"></td>
+          <td class="src"><div><span class="ins">CLA</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">309</td><td class="addr">0AE</td><td class="hex">F220</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 2</span><span class="cmt">X2 = accumulator</span></div></td>
+        </tr><tr>
+          <td class="ln">310</td><td class="addr">0AF</td><td class="hex">EB00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 0</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">311</td><td class="addr">0B0</td><td class="hex">F230</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 3</span><span class="cmt">X3 = remaining byte count (= WORDBUF[0])</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">313</td><td colspan="4">N_LOOP:<span class="refs sans">from JMP@0CE</span></td>
+        </tr><tr>
+          <td class="ln">314</td><td class="addr">0B1</td><td class="hex">A3D7</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JIZ 3,{:N_SUCCESS}</span><span class="cmt">processed all bytes → done</span></div></td>
+        </tr><tr>
+          <td class="ln">315</td><td class="addr">0B2</td><td class="hex">F330</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DEX 3</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">316</td><td class="addr">0B3</td><td class="hex">A1CF</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JIZ 1,{:N_READHIGH}</span><span class="cmt">X1==0 → read high byte of next word</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="comment">
+          <td class="ln">318</td><td colspan="4">N_READLOW</td>
+        </tr><tr>
+          <td class="ln">319</td><td class="addr">0B4</td><td class="hex">F310</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DEX 1</span><span class="cmt">X1 = -1 (next will be high)</span></div></td>
+        </tr><tr>
+          <td class="ln">320</td><td class="addr">0B5</td><td class="hex">EB00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 0</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">321</td><td class="addr">0B6</td><td class="hex">E900</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ANM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">322</td><td class="addr">0B7</td><td class="hex">00FF</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0xFF</span><span class="cmt"><span class="note">= 255</span> · isolate low byte</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">324</td><td colspan="4">N_LOW:<span class="refs sans">from JMP@0D6</span></td>
+        </tr><tr>
+          <td class="ln">325</td><td class="addr">0B8</td><td class="hex">E600</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SBM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">326</td><td class="addr">0B9</td><td class="hex">0030</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x30</span><span class="cmt"><span class="note">= 48 &#39;0&#39;</span> · subtract &#39;0&#39;</span></div></td>
+        </tr><tr>
+          <td class="ln">327</td><td class="addr">0BA</td><td class="hex">70DC</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAM {N_FAIL}</span><span class="cmt">A &lt; 0 → not a digit</span></div></td>
+        </tr><tr>
+          <td class="ln">328</td><td class="addr">0BB</td><td class="hex">E600</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SBM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">329</td><td class="addr">0BC</td><td class="hex">000A</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0xA</span><span class="cmt"><span class="note">= 10</span></span></div></td>
+        </tr><tr>
+          <td class="ln">330</td><td class="addr">0BD</td><td class="hex">70BF</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JAM {N_DIGITFOUND}</span><span class="cmt">A &lt; 10 → valid digit</span></div></td>
+        </tr><tr>
+          <td class="ln">331</td><td class="addr">0BE</td><td class="hex">60DC</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {N_FAIL}</span><span class="cmt">A &gt;= 10 → not a digit</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">333</td><td colspan="4">N_DIGITFOUND:<span class="refs sans">from JAM@0BD</span></td>
+        </tr><tr>
+          <td class="ln">334</td><td class="addr">0BF</td><td class="hex">E500</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ADM</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">335</td><td class="addr">0C0</td><td class="hex">000A</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0xA</span><span class="cmt"><span class="note">= 10</span> · undo second subtraction: digit = A (0-9)</span></div></td>
+        </tr><tr>
+          <td class="ln">336</td><td class="addr">0C1</td><td class="hex">F220</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 2</span><span class="cmt">swap: new digit in X2, old accumulator in A</span></div></td>
+        </tr><tr>
+          <td class="ln">337</td><td class="addr">0C2</td><td class="hex">E700</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STM</span><span class="cmt"></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">338</td><td colspan="4">N_TEMP:<span class="refs sans">from ADD@0C7, ADD@0C8, STA@0CA, ADD@0CC</span></td>
+        </tr><tr>
+          <td class="ln">339</td><td class="addr">0C3</td><td class="hex">0000</td><td class="role">imm</td>
+          <td class="src"><div><span class="ins">0x0</span><span class="cmt"><span class="note">= 0</span> · scratch: save old accumulator</span></div></td>
+        </tr><tr>
+          <td class="ln">340</td><td class="addr">0C4</td><td class="hex">E000</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SHL</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">341</td><td class="addr">0C5</td><td class="hex">E000</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SHL</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">342</td><td class="addr">0C6</td><td class="hex">E000</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SHL</span><span class="cmt">A = old_acc &lt;&lt; 3  (= old_acc * 8)</span></div></td>
+        </tr><tr>
+          <td class="ln">343</td><td class="addr">0C7</td><td class="hex">10C3</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ADD {N_TEMP}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">344</td><td class="addr">0C8</td><td class="hex">10C3</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ADD {N_TEMP}</span><span class="cmt">A = old_acc*8 &#43; old_acc &#43; old_acc = old_acc*10</span></div></td>
+        </tr><tr>
+          <td class="ln">345</td><td class="addr">0C9</td><td class="hex">F220</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 2</span><span class="cmt">A = new digit, X2 = old_acc*10</span></div></td>
+        </tr><tr>
+          <td class="ln">346</td><td class="addr">0CA</td><td class="hex">30C3</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {N_TEMP}</span><span class="cmt">save digit</span></div></td>
+        </tr><tr>
+          <td class="ln">347</td><td class="addr">0CB</td><td class="hex">F220</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 2</span><span class="cmt">A = old_acc*10</span></div></td>
+        </tr><tr>
+          <td class="ln">348</td><td class="addr">0CC</td><td class="hex">10C3</td><td class="role"></td>
+          <td class="src"><div><span class="ins">ADD {N_TEMP}</span><span class="cmt">A = old_acc*10 &#43; digit</span></div></td>
+        </tr><tr>
+          <td class="ln">349</td><td class="addr">0CD</td><td class="hex">F220</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 2</span><span class="cmt">X2 = new accumulator</span></div></td>
+        </tr><tr>
+          <td class="ln">350</td><td class="addr">0CE</td><td class="hex">60B1</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {N_LOOP}</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">352</td><td colspan="4">N_READHIGH:<span class="refs sans">from JIZ@0B3</span></td>
+        </tr><tr>
+          <td class="ln">353</td><td class="addr">0CF</td><td class="hex">F410</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 1</span><span class="cmt">X1 = 1 (parity flip back, next read is low)</span></div></td>
+        </tr><tr>
+          <td class="ln">354</td><td class="addr">0D0</td><td class="hex">54E1</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDX 4,{:EIGHT}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">355</td><td class="addr">0D1</td><td class="hex">F400</td><td class="role"></td>
+          <td class="src"><div><span class="ins">INX 0</span><span class="cmt">advance word pointer</span></div></td>
+        </tr><tr>
+          <td class="ln">356</td><td class="addr">0D2</td><td class="hex">EB00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">LDN 0</span><span class="cmt"></span></div></td>
+        </tr><tr class="label">
+          <td class="ln">357</td><td colspan="4">N_SHIFT:<span class="refs sans">from JMP@0D5</span></td>
+        </tr><tr>
+          <td class="ln">358</td><td class="addr">0D3</td><td class="hex">E100</td><td class="role"></td>
+          <td class="src"><div><span class="ins">SHR</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">359</td><td class="addr">0D4</td><td class="hex">C400</td><td class="role"></td>
+          <td class="src"><div><span class="ins">DSZ 4</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">360</td><td class="addr">0D5</td><td class="hex">60D3</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {N_SHIFT}</span><span class="cmt">A = *X0 &gt;&gt; 8 (high byte)</span></div></td>
+        </tr><tr>
+          <td class="ln">361</td><td class="addr">0D6</td><td class="hex">60B8</td><td class="role"></td>
+          <td class="src"><div><span class="ins">JMP {N_LOW}</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">363</td><td colspan="4">N_SUCCESS:<span class="refs sans">from JIZ@0B1</span></td>
+        </tr><tr>
+          <td class="ln">364</td><td class="addr">0D7</td><td class="hex">F220</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 2</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">365</td><td class="addr">0D8</td><td class="hex">3E30</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {NUMVAL}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">366</td><td class="addr">0D9</td><td class="hex">F200</td><td class="role"></td>
+          <td class="src"><div><span class="ins">XCH 0</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">367</td><td class="addr">0DA</td><td class="hex">3E31</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {NUMOK}</span><span class="cmt">NUMOK = X0 (non-zero if any bytes processed)</span></div></td>
+        </tr><tr>
+          <td class="ln">368</td><td class="addr">0DB</td><td class="hex">FC00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">BRB</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">370</td><td colspan="4">N_FAIL:<span class="refs sans">from JAM@0BA, JMP@0BE</span></td>
+        </tr><tr>
+          <td class="ln">371</td><td class="addr">0DC</td><td class="hex">F100</td><td class="role"></td>
+          <td class="src"><div><span class="ins">CLA</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">372</td><td class="addr">0DD</td><td class="hex">3E30</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {NUMVAL}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">373</td><td class="addr">0DE</td><td class="hex">3E31</td><td class="role"></td>
+          <td class="src"><div><span class="ins">STA {NUMOK}</span><span class="cmt"></span></div></td>
+        </tr><tr>
+          <td class="ln">374</td><td class="addr">0DF</td><td class="hex">FC00</td><td class="role"></td>
+          <td class="src"><div><span class="ins">BRB</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="short">
+  <h2><span>Shared read-only constants (used by WORD, FIND, and NUMBER)</span><small>0E0–0E2</small></h2>
+  
+  <div class="listing">
+    <table>
+      <colgroup><col class="ln"><col class="addr"><col class="hex"><col class="role"><col></colgroup>
+      <tbody>
+        <tr class="label">
+          <td class="ln">380</td><td colspan="4">WB_INIT:<span class="refs sans">from LDX@05C, LDX@05D, LDX@07E, LDX@08D, LDX@0AA</span></td>
+        </tr><tr>
+          <td class="ln">381</td><td class="addr">0E0</td><td class="hex">0E10</td><td class="role">data</td>
+          <td class="src"><div><span class="ins">0xE10</span><span class="cmt"><span class="note">= 3600</span> · WORDBUF base address</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">383</td><td colspan="4">EIGHT:<span class="refs sans">from LDX@071, LDX@0D0</span></td>
+        </tr><tr>
+          <td class="ln">384</td><td class="addr">0E1</td><td class="hex">0008</td><td class="role">data</td>
+          <td class="src"><div><span class="ins">0x8</span><span class="cmt"><span class="note">= 8</span> · shift count (used in WORD and NUMBER)</span></div></td>
+        </tr>
+      </tbody><tbody>
+        <tr class="label">
+          <td class="ln">386</td><td colspan="4">HEAD:<span class="refs sans">from LDA@07F</span></td>
+        </tr><tr>
+          <td class="ln">387</td><td class="addr">0E2</td><td class="hex">002B</td><td class="role">ptr</td>
+          <td class="src"><div><span class="ins">0x{SENTINEL}</span><span class="cmt"></span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+
+<section class="newpage">
+  <h2><span>SAP3 instruction reference</span><small>as simulated</small></h2>
+  <div class="ref">
+    <div class="group">
+      <h3 style="margin-top:0">Memory reference</h3>
+      <p>a is a 12-bit absolute address; works from any page.</p>
+      <table><tr><td>LDA a</td><td>A = M[a]</td></tr><tr><td>ADD a</td><td>A = A &#43; M[a]</td></tr><tr><td>SUB a</td><td>A = A - M[a]</td></tr><tr><td>STA a</td><td>M[a] = A</td></tr><tr><td>LDB a</td><td>B = M[a]</td></tr></table>
+    </div><div class="group">
+      <h3 style="margin-top:0">Jumps and calls</h3>
+      <p>JMS and JSN push the return address on the 4-deep hardware stack.</p>
+      <table><tr><td>JMP a</td><td>PC = a</td></tr><tr><td>JAZ a</td><td>jump if A = 0</td></tr><tr><td>JAM a</td><td>jump if A &lt; 0 (bit 15 set)</td></tr><tr><td>JMS a</td><td>call a</td></tr><tr><td>JSN n</td><td>call the address in Xn</td></tr><tr><td>BRB</td><td>return</td></tr></table>
+    </div><div class="group">
+      <h3 style="margin-top:0">Page-relative</h3>
+      <p>o is an 8-bit offset; the target must be on the same 256-word page. Written {:LABEL}.</p>
+      <table><tr><td>LDX n,o</td><td>Xn = M[page:o]</td></tr><tr><td>JIZ n,o</td><td>jump if Xn = 0</td></tr><tr><td>JIM n,o</td><td>jump if Xn &lt; 0</td></tr></table>
+    </div><div class="group">
+      <h3 style="margin-top:0">Index registers</h3>
+      <p>n is 0 to 9.</p>
+      <table><tr><td>INX n</td><td>Xn = Xn &#43; 1</td></tr><tr><td>DEX n</td><td>Xn = Xn - 1</td></tr><tr><td>XCH n</td><td>swap A and Xn</td></tr><tr><td>DSZ n</td><td>Xn = Xn - 1, then skip the next word if Xn = 0</td></tr><tr><td>ISZ n</td><td>Xn = Xn &#43; 1, then skip the next word if Xn = 0</td></tr><tr><td>LDN n</td><td>A = M[Xn]</td></tr><tr><td>ADN n</td><td>A = A &#43; M[Xn]</td></tr><tr><td>SBN n</td><td>A = A - M[Xn]</td></tr><tr><td>STN n</td><td>M[Xn] = A</td></tr></table>
+    </div><div class="group">
+      <h3 style="margin-top:0">Immediate</h3>
+      <p>The operand is the next word, which is then skipped. STM writes into that word: a scratch cell inside the code.</p>
+      <table><tr><td>LDM / v</td><td>A = v</td></tr><tr><td>ADM / v</td><td>A = A &#43; v</td></tr><tr><td>SBM / v</td><td>A = A - v</td></tr><tr><td>ORM / v</td><td>A = A or v</td></tr><tr><td>ANM / v</td><td>A = A and v</td></tr><tr><td>XNM / v</td><td>A = A xor v</td></tr><tr><td>STM / cell</td><td>cell = A</td></tr></table>
+    </div><div class="group">
+      <h3 style="margin-top:0">Accumulator</h3>
+      <p>Logic operations combine A with B.</p>
+      <table><tr><td>CLA</td><td>A = 0</td></tr><tr><td>CMA</td><td>A = not A</td></tr><tr><td>CMB</td><td>B = not B</td></tr><tr><td>IOR  AND  XOR</td><td>A = A or B, A and B, A xor B</td></tr><tr><td>NOR  NAN</td><td>A = not (A or B), not (A and B)</td></tr><tr><td>SHL  SHR</td><td>shift A one bit, zero fill</td></tr><tr><td>RAL  RAR</td><td>rotate A one bit</td></tr></table>
+    </div><div class="group">
+      <h3 style="margin-top:0">Input, output, control</h3>
+      <p>Ports 0 to 7 are inputs, 8 to 15 outputs. Port 0 is the program tape, port 1 the token tape.</p>
+      <table><tr><td>INP n</td><td>A = port n, and the tape advances</td></tr><tr><td>OUT n</td><td>port n = A</td></tr><tr><td>NOP</td><td>nothing</td></tr><tr><td>HLT</td><td>stop the clock</td></tr></table>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>

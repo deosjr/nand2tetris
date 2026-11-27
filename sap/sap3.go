@@ -107,7 +107,7 @@ var sap3Microcode = func() map[sap3instr][3]conWord {
 		STM: {{ek: true, lm: true}, {ea: true, ld: true}, {we: true, me: true, ckun: true}},
 		ORM: {{ek: true, lm: true}, {me: true, lb: true}, {eu: true, la: true, ckun: true, s2: true, s0: true}},
 		ANM: {{ek: true, lm: true}, {me: true, lb: true}, {eu: true, la: true, ckun: true, s2: true, s1: true}},
-		XNM: {{ek: true, lm: true}, {me: true, lb: true}, {eu: true, la: true, ckun: true, s3: true, s1: true}},
+		XNM: {{ek: true, lm: true}, {me: true, lb: true}, {eu: true, la: true, ckun: true, s3: true, s0: true}},
 		LDN: {{ex: true, lm: true}, {me: true, la: true}, nop},
 		ADN: {{ex: true, lm: true}, {me: true, lb: true}, {eu: true, la: true, s0: true}},
 		SBN: {{ex: true, lm: true}, {me: true, lb: true}, {eu: true, la: true, s1: true}},
