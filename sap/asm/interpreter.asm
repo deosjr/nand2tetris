@@ -239,9 +239,20 @@ LIT_CFA:
         INX 8
         BRB
 
+BRANCH:
+        0x{LIT}
+        0x6
+        0x4252  ; BR
+        0x414E  ; AN
+        0x4348  ; CH
+BRANCH_CFA:
+        LDN 9
+        XCH 9
+        BRB
+
 ; : FIVE 5 ;
 FIVE:
-        0x{LIT}
+        0x{BRANCH}
         0x4
         0x4649  ; FI
         0x5645  ; VE
@@ -251,9 +262,26 @@ FIVE_CFA:
         0x5
         0x{EXIT_CFA}
 
+SKIP:
+        0x{FIVE}
+        0x4
+        0x534B  ; SK
+        0x4950  ; IP
+SKIP_CFA:
+        JMP {DOCOL}
+        0x{BRANCH_CFA}
+        0x{SKIP_L}      ; <- new IP
+        0x{LIT_CFA}     ; \
+        0xA             ;  > never executed
+        0x{EXIT_CFA}    ; /
+SKIP_L:
+        0x{LIT_CFA}
+        0x14
+        0x{EXIT_CFA}
+
 ; : DOUBLE DUP + ;
 DOUBLE:
-        0x{FIVE}
+        0x{SKIP}
         0x6
         0x444F  ; DO
         0x5542  ; UB
