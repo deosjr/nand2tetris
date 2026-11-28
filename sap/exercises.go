@@ -203,7 +203,8 @@ assembler reports a page-relative error, the dictionary in front of it has
 pushed it across a page boundary. Give the block a page of its own with an
 origin directive, a line "ORG B00" just before DOCOL, and the dictionary
 can grow freely below it.
-Look at how DUP links to PLUS and how SENTINEL links to DOUBLE.`
+Look at how each entry links to the one before it, and at HEAD, the cell
+that holds the address of the newest entry.`
 
 var exercises = []exercise{
 	{
@@ -652,7 +653,7 @@ page-relative address, so use LDA {DP} / XCH n instead, store through it,
 and write back the incremented pointer (or INX n then XCH and STA).
 The test checks that the two HEREs differ by one and that 42 landed at
 the first one.`,
-		Diagram: `   dictionary ... SENTINEL  DICT_END:   <- DP starts here
+		Diagram: `   dictionary ... DOUBLE    DICT_END:   <- DP starts here
                             [ 42 ]   HERE 42 ,   stores 42, DP += 1
                             [    ]   HERE        pushes the new DP
    ORG B00 ... DOCOL NEXT ...           kernel block, out of the way`,

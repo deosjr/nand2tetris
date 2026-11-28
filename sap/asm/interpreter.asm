@@ -264,9 +264,35 @@ BRANCH0_CFA:
         INX 9
         BRB
 
+HERE:
+        0x{BRANCH0}
+        0x4
+        0x4845  ; HE
+        0x5245  ; RE
+HERE_CFA:
+        LDA {DP}
+        STN 8
+        INX 8
+        BRB
+
+COMMA:
+        0x{HERE}
+        0x1
+        0x2C00  ; ,
+COMMA_CFA:
+        LDA {DP}        ; A = HERE
+        XCH 1           ; *X1 = HERE
+        DEX 8           ; SP--
+        LDN 8           ; A = *SP
+        STN 1           ; M[HERE] = *SP
+        INX 1           ; *X1 = HERE + 1
+        XCH 1           ; A = HERE + 1
+        STA {DP}        ; DP++
+        BRB
+
 ; : FIVE 5 ;
 FIVE:
-        0x{BRANCH0}
+        0x{COMMA}
         0x4
         0x4649  ; FI
         0x5645  ; VE
@@ -323,9 +349,8 @@ DOUBLE_CFA:
         0x{PLUS_CFA}
         0x{EXIT_CFA}
 
-SENTINEL:
-        0x{DOUBLE}
-        0x0
+DICT_END:
+        ; first free cell after dictionary
 
 ORG B00 ; main kernel on page B
 
@@ -480,7 +505,7 @@ W_END:
 
 FIND:
         LDX 4,{:WB_INIT}        ; X4 = WORDBUF address (needle length at *X4)
-        LDA {HEAD}              ; A = address of sentinel (newest entry)
+        LDA {HEAD}              ; A = address of newest entry in dict
 
 F_LOOP:
         STM
@@ -629,4 +654,7 @@ EIGHT:
         0x8                     ; shift count (used in WORD and NUMBER)
 
 HEAD:
-        0x{SENTINEL}
+        0x{DOUBLE}              ; last valid entry in dictionary
+
+DP:
+        0x{DICT_END}            ; first free cell after dictionary

@@ -65,13 +65,11 @@ func TestDebuggerEntryAndDictionary(t *testing.T) {
 	}
 	v := d.buildView()
 	// The dictionary grows as exercises are completed, so check its shape
-	// rather than an exact word list: the sentinel is the head, + is the
-	// oldest entry at address 0, and every name is non-empty in between.
+	// rather than an exact word list: + is the oldest entry at address 0
+	// and every entry is named. The one exception is an empty sentinel
+	// entry at the head of the chain, which the kernel may or may not have.
 	if len(v.Dict) < 3 {
 		t.Fatalf("dictionary has %d entries", len(v.Dict))
-	}
-	if first := v.Dict[0]; first.Name != "" || first.Len != 0 {
-		t.Errorf("head of the chain should be the sentinel, got %q", first.Name)
 	}
 	if last := v.Dict[len(v.Dict)-1]; last.Name != "+" || last.Addr != 0 {
 		t.Errorf("oldest entry should be + at address 0, got %q at %03X", last.Name, last.Addr)
