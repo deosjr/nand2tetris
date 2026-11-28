@@ -250,9 +250,23 @@ BRANCH_CFA:
         XCH 9
         BRB
 
+BRANCH0:
+        0x{BRANCH}
+        0x7
+        0x3042  ; 0B
+        0x5241  ; RA
+        0x4E43  ; NC
+        0x4800  ; H
+BRANCH0_CFA:
+        DEX 8
+        LDN 8
+        JAZ {BRANCH_CFA}
+        INX 9
+        BRB
+
 ; : FIVE 5 ;
 FIVE:
-        0x{BRANCH}
+        0x{BRANCH0}
         0x4
         0x4649  ; FI
         0x5645  ; VE
@@ -279,9 +293,26 @@ SKIP_L:
         0x14
         0x{EXIT_CFA}
 
+TEN:
+        0x{SKIP}
+        0x4
+        0x5445  ; TE
+        0x4E3F  ; N?
+TEN_CFA:
+        JMP {DOCOL}
+        0x{BRANCH0_CFA}
+        0x{TWENTY}
+        0x{LIT_CFA}
+        0xA
+        0x{EXIT_CFA}
+TWENTY:
+        0x{LIT_CFA}
+        0x14
+        0x{EXIT_CFA}
+
 ; : DOUBLE DUP + ;
 DOUBLE:
-        0x{SKIP}
+        0x{TEN}
         0x6
         0x444F  ; DO
         0x5542  ; UB
