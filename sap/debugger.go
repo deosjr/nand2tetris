@@ -164,6 +164,28 @@ func (d *debugger) cmdEntry() {
 	d.stop = d.runUntil(func() bool { return d.pc() == entry }, stepCapTicks)
 }
 
+// cmdPrelude runs until the machine has read the whole prelude and is at
+// the top of the outer loop, about to read the first token of the input.
+// Without a prelude that is the first time the outer loop is reached.
+func (d *debugger) cmdPrelude() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.begin()
+	if d.scenario.Forth == nil {
+		return
+	}
+	loop, ok := d.scenario.Labels[d.scenario.Forth.LoopLabel]
+	if !ok {
+		d.stop = "no outer loop label"
+		return
+	}
+	// The tape reader runs one character ahead of the machine, so once the
+	// last prelude character has been consumed its head is past the prelude.
+	d.stop = d.runUntil(func() bool {
+		return d.pc() == loop && d.m.tokens.head > d.m.preludeLen
+	}, stepCapTicks)
+}
+
 func (d *debugger) cmdRun() {
 	d.mu.Lock()
 	d.begin()
@@ -253,8 +275,9 @@ func (d *debugger) cmdInput(input string) {
 	d.reboot()
 }
 
-// cmdReassemble re-reads the kernel source, keeps the current input and
-// breakpoints, and reboots. On an assembly error the old kernel stays.
+// cmdReassemble re-reads the kernel source and the prelude, keeps the
+// current input and breakpoints, and reboots. On an assembly error the old
+// kernel stays.
 func (d *debugger) cmdReassemble() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -262,7 +285,11 @@ func (d *debugger) cmdReassemble() {
 		d.asmError = "scenario has no source file"
 		return
 	}
-	s, err := newForthScenario(d.scenario.asmPath, d.scenario.Input)
+	preludePath := ""
+	if d.scenario.Prelude != nil {
+		preludePath = d.scenario.Prelude.Path
+	}
+	s, err := newForthScenarioWith(d.scenario.asmPath, preludePath, d.scenario.Input)
 	if err != nil {
 		d.asmError = err.Error()
 		return
@@ -272,6 +299,9 @@ func (d *debugger) cmdReassemble() {
 	d.results = map[string][]exerciseResult{}
 	d.reboot()
 	d.stop = fmt.Sprintf("reassembled: %d words", s.codeSize)
+	if n := len(s.Prelude.Lines); n > 0 {
+		d.stop += fmt.Sprintf(", prelude: %d lines", n)
+	}
 }
 
 // cmdExercise selects an exercise and loads its first case as input.

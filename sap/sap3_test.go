@@ -184,20 +184,6 @@ func TestSAP3Division(t *testing.T) {
 	}
 }
 
-// packName packs a name into uint16 words, 2 chars per word, high byte first.
-// Odd-length names pad the low byte of the last word with 0.
-func packName(name string) []uint16 {
-	words := []uint16{}
-	for i := 0; i < len(name); i += 2 {
-		w := uint16(name[i]) << 8
-		if i+1 < len(name) {
-			w |= uint16(name[i+1])
-		}
-		words = append(words, w)
-	}
-	return words
-}
-
 // Read ASCII input (one char per 2-byte input read)
 // and pack it into two chars per 2-byte memory slot
 func TestSAP3ReadASCII(t *testing.T) {

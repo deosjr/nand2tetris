@@ -10,40 +10,21 @@ import (
 // same test cases. The assembly source is the authoritative implementation;
 // the Go-side test is purely the harness.
 func TestSAP3ForthFromFile(t *testing.T) {
-	const (
-		wordBufAddr = uint16(0xE10)
-		cfaOutAddr  = uint16(0xE01)
-		immOutAddr  = uint16(0xE02)
-		numValAddr  = uint16(0xE30)
-		numOkAddr   = uint16(0xE31)
-		headAddr    = uint16(0xCCC)
-		stackBase   = uint16(0xD00)
-		errFlagAddr = uint16(0xE50)
-		spXReg      = 8
+	// Addresses come from the assembled source: a system variable or stack
+	// base the kernel defines itself is used where the kernel put it.
+	s, err := newForthScenario("asm/interpreter.asm", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		code        = s.Program[:]
+		errFlagAddr = s.Forth.ErrFlag
+		stackBase   = s.Forth.DSBase
+		spXReg      = s.Forth.SPReg
 	)
-
-	src, err := readAsmFile("asm/interpreter.asm")
-	if err != nil {
-		t.Fatalf("reading asm/interpreter.asm: %v", err)
-	}
-
-	externals := map[string]uint16{
-		"WORDBUF": wordBufAddr,
-		"CFAOUT":  cfaOutAddr,
-		"IMMOUT":  immOutAddr,
-		"NUMVAL":  numValAddr,
-		"NUMOK":   numOkAddr,
-		"ERRFLAG": errFlagAddr,
-	}
-
-	code, _, err := assembleSAP3Labeled(0, src, externals)
-	if err != nil {
-		t.Fatalf("assembling asm/interpreter.asm: %v", err)
-	}
 	// Only {:LABEL} references are page-relative and the assembler checks
-	// those itself. With ORG the image may have gaps, so len(code) is the
-	// highest address used plus one, not the number of words.
-	t.Logf("interpreter image spans 000-%03X", len(code)-1)
+	// those itself. With ORG the image may have gaps between blocks.
+	t.Logf("interpreter image: %d words in %d block(s)", s.codeSize, len(s.Segments))
 
 	cases := []struct {
 		name      string

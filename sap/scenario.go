@@ -126,9 +126,11 @@ type region struct {
 type forthConventions struct {
 	SPReg, RSPReg, IPReg int    // X register indices
 	DSBase, RSBase       uint16 // stack bases (stacks grow up)
+	ErrFlag              uint16 // cell the outer loop writes before HLT
 	HeadLabel            string // label of the cell holding the newest entry
 	DocolLabel           string // label of DOCOL, to recognise colon words
 	EntryLabel           string // where the kernel starts after the bootloader
+	LoopLabel            string // top of the outer loop: about to read a token
 	WordStepLabels       []string
 }
 
@@ -142,9 +144,14 @@ type Scenario struct {
 	Listing  []listingLine
 	Regions  []region
 	Forth    *forthConventions
-	Segments []segment // where assembled words live, low to high
-	codeSize int       // number of assembled words
-	asmPath  string
+	Segments []segment         // where assembled words live, low to high
+	Sysvars  map[string]uint16 // resolved address of each system variable
+	Prelude  *prelude          // Forth source fed through port 1 ahead of Input
+
+	preludeChecked bool
+	preludeErr     string
+	codeSize       int // number of assembled words
+	asmPath        string
 }
 
 // segmentOf returns the assembled segment containing addr.
@@ -169,17 +176,26 @@ type bootedMachine struct {
 	program *TapeReader
 	tokens  *TapeReader
 	output  *TapeWriter
+
+	preludeLen int // leading characters of the token tape that are prelude
 }
 
 // Boot builds a new machine loaded with the bootloader and attaches the
 // program tape (port 0), the token tape (port 1) and an output tape
-// (port 8). Nothing has been clocked yet.
+// (port 8). The token tape holds the prelude, if any, followed by the
+// input. Nothing has been clocked yet.
 func (s *Scenario) Boot() *bootedMachine {
 	cpu := NewSAP3()
 	cpu.LoadProgram(bootloader)
 	program := &TapeReader{tape: s.Program[:]}
-	ascii := make([]uint16, len(s.Input))
-	for i, c := range []byte(s.Input) {
+	text := s.Input
+	preludeLen := 0
+	if s.Prelude != nil {
+		preludeLen = len(s.Prelude.Text)
+		text = s.Prelude.Text + s.Input
+	}
+	ascii := make([]uint16, len(text))
+	for i, c := range []byte(text) {
 		ascii[i] = uint16(c)
 	}
 	tokens := &TapeReader{tape: ascii}
@@ -187,85 +203,176 @@ func (s *Scenario) Boot() *bootedMachine {
 	cpu.RegisterInputDevice(program, 0)
 	cpu.RegisterInputDevice(tokens, 1)
 	cpu.RegisterOutputDevice(output, 8)
-	return &bootedMachine{cpu: cpu, program: program, tokens: tokens, output: output}
+	return &bootedMachine{cpu: cpu, program: program, tokens: tokens, output: output, preludeLen: preludeLen}
 }
 
-// Forth kernel memory layout; see the header of asm/interpreter.asm.
+// Forth kernel memory layout. The source file is the authority: a system
+// variable that the source defines as a label lives wherever that label
+// is. The addresses below are only defaults, handed to the assembler as
+// externals for names the source uses without defining.
 const (
-	forthWordBuf = uint16(0xE10)
-	forthCFAOut  = uint16(0xE01)
-	forthImmOut  = uint16(0xE02)
-	forthNumVal  = uint16(0xE30)
-	forthNumOk   = uint16(0xE31)
-	forthErrFlag = uint16(0xE50)
-	forthRSBase  = uint16(0xC00)
-	forthDSBase  = uint16(0xD00)
-	forthSPReg   = 8
-	forthRSPReg  = 7
-	forthIPReg   = 9
+	forthRSBase = uint16(0xC00)
+	forthDSBase = uint16(0xD00)
+	forthSPReg  = 8
+	forthRSPReg = 7
+	forthIPReg  = 9
+
+	forthWordBufSize = 0x20 // cells shown as WORDBUF in the memory view
 )
 
-var forthExternals = map[string]uint16{
-	"WORDBUF": forthWordBuf,
-	"CFAOUT":  forthCFAOut,
-	"IMMOUT":  forthImmOut,
-	"NUMVAL":  forthNumVal,
-	"NUMOK":   forthNumOk,
-	"ERRFLAG": forthErrFlag,
+var forthSysvarDefaults = map[string]uint16{
+	"CFAOUT":  0xE01,
+	"IMMOUT":  0xE02,
+	"WORDBUF": 0xE10,
+	"NUMVAL":  0xE30,
+	"NUMOK":   0xE31,
+	"ERRFLAG": 0xE50,
 }
 
+// forthSysvarOrder fixes the order system variables are listed in. The
+// second group has no default: those cells exist only as labels.
+var forthSysvarOrder = []string{
+	"CFAOUT", "IMMOUT", "WORDBUF", "NUMVAL", "NUMOK", "ERRFLAG",
+	"HEAD", "DP", "STATE",
+}
+
+// The cells the outer loop loads its stack pointers from, under the names
+// the kernel has used for them. When the source has one, its value is the
+// stack base; otherwise the defaults above apply.
+var (
+	forthSPInitLabels  = []string{"SP_INIT", "I_SP_INIT"}
+	forthRSPInitLabels = []string{"RSP_INIT", "I_RSP_INIT"}
+)
+
 // newForthScenario assembles the Forth kernel from asmPath and pairs it
-// with the given token input.
+// with the given token input and the prelude at forthPreludePath.
 func newForthScenario(asmPath, input string) (*Scenario, error) {
-	words, labels, listing, err := assembleSAP3File(0, asmPath, forthExternals)
+	return newForthScenarioWith(asmPath, forthPreludePath, input)
+}
+
+// newForthScenarioWith is newForthScenario with an explicit prelude file.
+// An empty path, or a file that does not exist, means no prelude.
+func newForthScenarioWith(asmPath, preludePath, input string) (*Scenario, error) {
+	words, labels, listing, err := assembleSAP3File(0, asmPath, forthSysvarDefaults)
 	if err != nil {
 		return nil, fmt.Errorf("assembling %s: %w", asmPath, err)
 	}
+	pre := &prelude{}
+	if preludePath != "" {
+		if pre, err = readPrelude(preludePath); err != nil {
+			return nil, fmt.Errorf("reading prelude %s: %w", preludePath, err)
+		}
+	}
 	s := &Scenario{
+		Prelude:  pre,
 		Name:     "forth",
 		Input:    input,
 		asmPath:  asmPath,
 		Labels:   labels,
 		Listing:  listing,
 		Segments: segmentsOf(words),
+		Sysvars:  map[string]uint16{},
 		codeSize: len(words),
-		Forth: &forthConventions{
-			SPReg: forthSPReg, RSPReg: forthRSPReg, IPReg: forthIPReg,
-			DSBase: forthDSBase, RSBase: forthRSBase,
-			HeadLabel: "HEAD", DocolLabel: "DOCOL", EntryLabel: "OUTER",
-			WordStepLabels: []string{"NEXT", "I_LOOP"},
-		},
 	}
 	for _, w := range words {
 		s.Program[w.Addr] = w.Word
 	}
-	for _, seg := range s.Segments {
+
+	// Where each system variable lives: the source's label if it has one,
+	// else the default address.
+	for _, name := range forthSysvarOrder {
+		if a, ok := labels[name]; ok {
+			s.Sysvars[name] = a
+		} else if a, ok := forthSysvarDefaults[name]; ok {
+			s.Sysvars[name] = a
+		}
+	}
+	stackBase := func(names []string, def uint16) uint16 {
+		for _, label := range names {
+			if a, ok := labels[label]; ok {
+				return s.Program[a] & 0xFFF
+			}
+		}
+		return def
+	}
+	s.Forth = &forthConventions{
+		SPReg: forthSPReg, RSPReg: forthRSPReg, IPReg: forthIPReg,
+		DSBase:    stackBase(forthSPInitLabels, forthDSBase),
+		RSBase:    stackBase(forthRSPInitLabels, forthRSBase),
+		ErrFlag:   s.Sysvars["ERRFLAG"],
+		HeadLabel: "HEAD", DocolLabel: "DOCOL", EntryLabel: "OUTER", LoopLabel: "I_LOOP",
+		WordStepLabels: []string{"NEXT", "I_LOOP"},
+	}
+
+	// Regions for the memory view. A later region wins where two overlap,
+	// so system variables are listed after the code they may sit inside.
+	var sysRegions []region
+	isSysvar := map[uint16]bool{}
+	for _, name := range forthSysvarOrder {
+		a, ok := s.Sysvars[name]
+		if !ok {
+			continue
+		}
+		end := a
+		if name == "WORDBUF" {
+			end = a + forthWordBufSize - 1
+		}
+		sysRegions = append(sysRegions, region{name, a, end, "sysvar"})
+		for c := a; c <= end; c++ {
+			isSysvar[c] = true
+		}
+	}
+	var code []asmWord
+	for _, w := range words {
+		if !isSysvar[w.Addr] {
+			code = append(code, w)
+		}
+	}
+	for _, seg := range segmentsOf(code) {
 		s.Regions = append(s.Regions, region{"kernel", seg.Start, seg.End, "code"})
 	}
-	s.Regions = append(s.Regions, []region{
-		{"return stack", forthRSBase, forthRSBase + 0xFF, "rstack"},
-		{"data stack", forthDSBase, forthDSBase + 0xFF, "dstack"},
-		{"FIND out", forthCFAOut, forthImmOut, "sysvar"},
-		{"WORDBUF", forthWordBuf, forthWordBuf + 0x1F, "sysvar"},
-		{"NUMBER out", forthNumVal, forthNumOk, "sysvar"},
-		{"ERRFLAG", forthErrFlag, forthErrFlag, "sysvar"},
-		{"bootloader", 0xFE0, 0xFF9, "boot"},
-	}...)
+	s.Regions = append(s.Regions,
+		region{"return stack", s.Forth.RSBase, s.Forth.RSBase + 0xFF, "rstack"},
+		region{"data stack", s.Forth.DSBase, s.Forth.DSBase + 0xFF, "dstack"},
+	)
+	s.Regions = append(s.Regions, sysRegions...)
+	s.Regions = append(s.Regions, region{"bootloader", 0xFE0, 0xFF9, "boot"})
 	return s, nil
+}
+
+// legendRegions merges neighbouring regions of the same class into one
+// entry, so the memory view's legend stays short: "CFAOUT IMMOUT E01-E02"
+// rather than one entry per cell.
+func legendRegions(regions []region) []region {
+	sorted := append([]region(nil), regions...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Start < sorted[j].Start })
+	var out []region
+	for _, r := range sorted {
+		if n := len(out); n > 0 && out[n-1].Class == r.Class && r.Class == "sysvar" && out[n-1].End+1 == r.Start {
+			out[n-1].Name += " " + r.Name
+			out[n-1].End = r.End
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // dictEntry is one word in the Forth dictionary as found in RAM.
 type dictEntry struct {
-	Addr  uint16 // address of the LINK word
-	CFA   uint16
-	Name  string
-	Len   int
-	Imm   bool
-	Colon bool // CFA holds JMP DOCOL
+	Addr   uint16 // address of the LINK word
+	CFA    uint16
+	Name   string
+	Len    int
+	Imm    bool
+	Colon  bool // CFA holds JMP DOCOL
+	Hidden bool // bit 14 of LEN set: linked in, but FIND cannot match it
 }
 
 // walkDictionary follows the chain of headers starting at head (the
 // address of the newest entry). Header layout: [LINK][IMM|LEN][name...][CFA].
+// Bit 15 of LEN is the IMMEDIATE flag. Bit 14, if the kernel uses it, hides
+// a word that is still being compiled.
 // The chain ends after the entry at address 0, mirroring FIND. docol is
 // the address of DOCOL; entries whose CFA is a JMP there are colon words.
 func walkDictionary(mem *[4096]uint16, head, docol uint16) []dictEntry {
@@ -274,7 +381,7 @@ func walkDictionary(mem *[4096]uint16, head, docol uint16) []dictEntry {
 	addr := head & 0xFFF
 	for steps := 0; steps < 512; steps++ {
 		lenWord := mem[(addr+1)&0xFFF]
-		n := int(lenWord & 0x7FFF)
+		n := int(lenWord & 0x3FFF)
 		if n > 31 {
 			break // not a plausible header
 		}
@@ -289,12 +396,13 @@ func walkDictionary(mem *[4096]uint16, head, docol uint16) []dictEntry {
 		}
 		cfa := (addr + 2 + uint16(words)) & 0xFFF
 		out = append(out, dictEntry{
-			Addr:  addr,
-			CFA:   cfa,
-			Name:  name.String(),
-			Len:   n,
-			Imm:   lenWord&0x8000 != 0,
-			Colon: mem[cfa] == jmpDocol,
+			Addr:   addr,
+			CFA:    cfa,
+			Name:   name.String(),
+			Len:    n,
+			Imm:    lenWord&0x8000 != 0,
+			Colon:  mem[cfa] == jmpDocol,
+			Hidden: lenWord&0x4000 != 0,
 		})
 		if addr == 0 {
 			break

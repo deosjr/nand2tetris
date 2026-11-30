@@ -42,9 +42,15 @@ type view struct {
 	Dict        []dictEntry
 
 	Input     string
+	InputText string // Input in its one-line form, for the input box
 	InputHead int
-	Output    string
-	OutputHex []string
+
+	Prelude      string // prelude text as fed to the machine
+	PreludeHead  int    // how much of it has been read
+	PreludePath  string
+	PreludeError string // why the prelude does not load cleanly, if it does not
+	Output       string
+	OutputHex    []string
 
 	AsmError  string
 	Exercises []exerciseView
@@ -199,10 +205,25 @@ func (d *debugger) buildView() view {
 		T:           int(cpu.Ring.t),
 		Instr:       disasmSAP3(cpu.IR.Out()),
 		Con:         con.Active(),
-		Regions:     d.scenario.Regions,
+		Regions:     legendRegions(d.scenario.Regions),
 		Breakpoints: d.sortedBreakpoints(),
 		Input:       d.scenario.Input,
-		InputHead:   d.m.tokens.head,
+		InputText:   showInput(d.scenario.Input),
+	}
+	// The token tape is the prelude followed by the input; show each with
+	// its own read position.
+	v.InputHead = d.m.tokens.head - d.m.preludeLen
+	if v.InputHead < 0 {
+		v.InputHead = 0
+	}
+	if p := d.scenario.Prelude; p != nil && p.Text != "" {
+		v.Prelude = p.Text
+		v.PreludePath = p.Path
+		v.PreludeHead = d.m.tokens.head
+		if v.PreludeHead > d.m.preludeLen {
+			v.PreludeHead = d.m.preludeLen
+		}
+		v.PreludeError = d.scenario.preludeProblem()
 	}
 	v.Regs = []regView{
 		{"A", cpu.A.Out(), fmt.Sprintf("%d", int16(cpu.A.Out()))},
@@ -353,16 +374,10 @@ func (d *debugger) buildView() view {
 	}
 
 	// output tape
-	var sb strings.Builder
 	for _, w := range d.m.output.tape {
 		v.OutputHex = append(v.OutputHex, fmt.Sprintf("%04X", w))
-		if w >= 0x20 && w < 0x7F {
-			sb.WriteByte(byte(w))
-		} else {
-			fmt.Fprintf(&sb, "\\x%02X", w)
-		}
 	}
-	v.Output = sb.String()
+	v.Output = outputText(d.m.output.tape)
 
 	// exercises
 	v.AsmError = d.asmError
@@ -382,12 +397,7 @@ func (d *debugger) buildView() view {
 		}
 		if ev.Selected {
 			for i, c := range ex.Cases {
-				cv := exerciseCaseView{Input: c.Input, IsLoaded: c.Input == d.scenario.Input}
-				if c.WantStack != nil {
-					cv.Want = fmt.Sprintf("%v", c.WantStack)
-				} else {
-					cv.Want = "custom check"
-				}
+				cv := exerciseCaseView{Input: showInput(c.Input), IsLoaded: c.Input == d.scenario.Input, Want: c.wantText()}
 				if res, ok := d.results[ex.Key]; ok && i < len(res) {
 					r := res[i]
 					cv.Result = &r
@@ -398,6 +408,9 @@ func (d *debugger) buildView() view {
 						live = append(live, sc.Val)
 					}
 					cv.Live = fmt.Sprintf("%v", live)
+					if v.Output != "" {
+						cv.Live += fmt.Sprintf(" printed %q", v.Output)
+					}
 				}
 				ev.Cases = append(ev.Cases, cv)
 			}

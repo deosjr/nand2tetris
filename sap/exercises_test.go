@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -18,6 +19,12 @@ func TestExercises(t *testing.T) {
 		t.Fatalf("assembling kernel: %v", err)
 	}
 	t.Logf("kernel: %d words, dictionary: %s", s.codeSize, dictionaryNames(s))
+	if n := len(s.Prelude.Lines); n > 0 {
+		t.Logf("prelude: %d lines from %s", n, s.Prelude.Path)
+		if p := s.preludeProblem(); p != "" {
+			t.Errorf("the prelude does not load, so every exercise below fails: %s", p)
+		}
+	}
 
 	shown := false
 	for _, ex := range exercises {
@@ -35,7 +42,11 @@ func TestExercises(t *testing.T) {
 			}
 			for _, r := range ex.evaluate(s) {
 				if r.Pass {
-					t.Logf("%-40q ok  stack %v", r.Input, r.GotStack)
+					line := fmt.Sprintf("%-40q ok  stack %v", r.Input, r.GotStack)
+					if r.GotOut != "" {
+						line += fmt.Sprintf("  printed %q", r.GotOut)
+					}
+					t.Log(line)
 					continue
 				}
 				t.Errorf("%-40q %s", r.Input, r.Message)
@@ -50,13 +61,9 @@ func exerciseText(ex exercise) string {
 	b.WriteString("WHAT\n" + indent(ex.Explain) + "\n\n")
 	b.WriteString("HOW ON SAP3\n" + indent(ex.Hints) + "\n\n")
 	b.WriteString("PICTURE\n" + indent(ex.Diagram) + "\n\n")
-	b.WriteString("CASES (input -> expected stack)\n")
+	b.WriteString("CASES (input -> expected; \\n in an input is a newline)\n")
 	for _, c := range ex.Cases {
-		if c.WantStack != nil {
-			b.WriteString("  " + c.Input + "  ->  " + stackString(c.WantStack) + "\n")
-		} else {
-			b.WriteString("  " + c.Input + "  ->  (custom check)\n")
-		}
+		b.WriteString("  " + showInput(c.Input) + "  ->  " + c.wantText() + "\n")
 	}
 	b.WriteString("\nIn the debugger: go run . -web localhost:8093 and pick this exercise.\n")
 	return b.String()
@@ -70,6 +77,9 @@ func needs(ex exercise) string {
 	if len(ex.Labels) > 0 {
 		parts = append(parts, "labels "+strings.Join(ex.Labels, " "))
 	}
+	if len(ex.Prelude) > 0 {
+		parts = append(parts, "definitions in "+forthPreludePath+" of "+strings.Join(ex.Prelude, " "))
+	}
 	return strings.Join(parts, ", ")
 }
 
@@ -81,18 +91,6 @@ func indent(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-func stackString(st []uint16) string {
-	parts := make([]string, len(st))
-	for i, v := range st {
-		if v > 0x7FFF {
-			parts[i] = strings.ToUpper(strings.TrimPrefix(hex4(v), "0x")) + "(-" + itoa(int(0x10000-int(v))) + ")"
-		} else {
-			parts[i] = itoa(int(v))
-		}
-	}
-	return "[" + strings.Join(parts, " ") + "]"
-}
-
 func dictionaryNames(s *Scenario) string {
 	var names []string
 	for _, e := range scenarioDictionary(s) {
@@ -101,4 +99,92 @@ func dictionaryNames(s *Scenario) string {
 		}
 	}
 	return strings.Join(names, " ")
+}
+
+// Every exercise must be able to tell "not started" from "started", or it
+// would run and fail before any work has been done on it.
+func TestExerciseTable(t *testing.T) {
+	seen := map[string]bool{}
+	for i, ex := range exercises {
+		if ex.Key == "" || seen[ex.Key] {
+			t.Errorf("exercise %d: key %q is empty or used twice", i+1, ex.Key)
+		}
+		seen[ex.Key] = true
+		if len(ex.Words) == 0 && len(ex.Labels) == 0 && len(ex.Prelude) == 0 {
+			t.Errorf("%s: no Words, Labels or Prelude, so it always counts as started", ex.Key)
+		}
+		if ex.Goal == "" || ex.Explain == "" || ex.Hints == "" || ex.Diagram == "" || len(ex.Cases) == 0 {
+			t.Errorf("%s: goal, explanation, hints, picture and cases are all required", ex.Key)
+		}
+		for _, c := range ex.Cases {
+			if c.WantStack == nil && c.WantOut == "" && c.WantErr == 0 && c.Check == nil {
+				t.Errorf("%s: case %q checks nothing", ex.Key, c.Input)
+			}
+		}
+	}
+}
+
+func TestInputOneLineForm(t *testing.T) {
+	in := "1 FOO\n2 BAR\n3"
+	if got := showInput(in); got != `1 FOO\n2 BAR\n3` {
+		t.Errorf("showInput = %q", got)
+	}
+	if got := parseInput(showInput(in)); got != in {
+		t.Errorf("round trip = %q", got)
+	}
+	c := exerciseCase{WantStack: []uint16{9}, WantOut: "42 ", WantErr: 1}
+	if got, want := c.wantText(), `[9], prints "42 ", ERRFLAG 1`; got != want {
+		t.Errorf("wantText = %q, want %q", got, want)
+	}
+}
+
+// A definition in progress may be hidden in two ways, and the checks for
+// the : and compile-mode exercises have to find its header in both.
+func TestHeaderOfFindsHiddenWords(t *testing.T) {
+	s, err := newForthScenario("asm/interpreter.asm", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, dp := s.Labels["HEAD"], s.Labels["DP"]
+	build := func(link uint16, smudge bool) (*bootedMachine, uint16) {
+		m := s.Boot()
+		mem := &m.cpu.RAM.mem
+		copy(mem[:], s.Program[:])
+		at := mem[dp]
+		mem[at] = mem[head]
+		mem[at+1] = 3
+		if smudge {
+			mem[at+1] |= 0x4000
+		}
+		copy(mem[at+2:], packName("FOO"))
+		mem[dp] = at + 5
+		if link != 0 {
+			mem[head] = at
+		}
+		return m, at
+	}
+
+	// smudge: linked in, bit 14 of LEN set
+	m, at := build(1, true)
+	if _, err := findWord(s, m, "FOO"); err == nil {
+		t.Error("a smudged word should not count as findable")
+	}
+	if e, err := headerOf(s, m, "FOO"); err != nil || e.Addr != at || !e.Hidden {
+		t.Errorf("smudged: headerOf = %+v, %v; want the header at %03X", e, err, at)
+	}
+	if _, err := findWord(s, m, "DUP"); err != nil {
+		t.Errorf("the chain behind a smudged word must still be walked: %v", err)
+	}
+
+	// reveal: built below DP, not linked in
+	m, at = build(0, false)
+	if _, err := findWord(s, m, "FOO"); err == nil {
+		t.Error("an unlinked word should not count as findable")
+	}
+	if e, err := headerOf(s, m, "FOO"); err != nil || e.Addr != at || e.CFA != at+4 {
+		t.Errorf("unlinked: headerOf = %+v, %v; want the header at %03X", e, err, at)
+	}
+	if _, err := headerOf(s, m, "NOPE"); err == nil {
+		t.Error("headerOf should fail for a name with no header")
+	}
 }

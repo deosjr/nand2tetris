@@ -1,14 +1,11 @@
-; SAP3 Forth interpreter — outer loop + WORD + FIND + NUMBER
+; SAP3 Forth compiler / interpreter
 ;
 ; Memory layout:
 ;   0x000       : dictionary (grows up; oldest entry LINK = JMP OUTER trampoline)
+;   0xB00       : kernel, inner and outer interpreter
+;   0xC00       : return stack (grows up; RP lives in X7)
 ;   0xD00       : data stack   (grows up; SP lives in X8)
-;   0xE01       : CFAOUT       (FIND output: CFA of found word, or 0 on miss)
-;   0xE02       : IMMOUT       (FIND output: non-zero if word is IMMEDIATE)
-;   0xE10       : WORDBUF      (WORD output / FIND needle / NUMBER input)
-;   0xE30       : NUMVAL       (NUMBER output: parsed value)
-;   0xE31       : NUMOK        (NUMBER output: non-zero on success)
-;   0xE50       : ERRFLAG      (interpreter output: 0 = ok, 1 = unknown token)
+;   0xE00       : system variables
 ;
 ; Subroutine calling convention:
 ;   - Called with JMS, return with BRB.
@@ -16,9 +13,6 @@
 ;   - X7 = return stack pointer; MUST be preserved by all subroutines.
 ;   - X8 = data stack pointer; MUST be preserved by all subroutines.
 ;   - X9 = inner interpreter instruction pointer
-;
-; Sysvars (passed as externals to assembleSAP3Labeled):
-;   WORDBUF, CFAOUT, IMMOUT, NUMVAL, NUMOK, ERRFLAG
 ;
 ; ============================================================
 ; Dictionary, with the jump into outer interpreter as root link
@@ -290,9 +284,77 @@ COMMA_CFA:
         STA {DP}        ; DP++
         BRB
 
+CREATE:
+        0x{COMMA}
+        0x6
+        0x4352  ; CR
+        0x4541  ; EA
+        0x5445  ; TE
+CREATE_CFA:
+        JMS {WORD}
+        LDA {WORDBUF}
+        JAZ {I_ERROR}
+        STN 8
+        INX 8
+        LDA {HEAD}
+        STN 8
+        INX 8
+        LDA {DP}
+        XCH 2           ; X2 = address of new HEAD
+        JMS {COMMA_CFA} ; write HEAD as LINK
+        JMS {COMMA_CFA} ; write LEN
+        LDA {WORDBUF}   ; A = LEN
+        ADM
+        0x1
+        SHR             ; A = ceil(length/2) = number of name words
+        XCH 3           ; X3 = counter
+        LDA {WB_INIT}
+        XCH 6
+C_INNER:
+        INX 6 
+        LDN 6
+        STN 8
+        INX 8
+        JMS {COMMA_CFA}
+        DSZ 3
+        JMP {C_INNER}
+        XCH 2
+        STA {HEAD}      ; update HEAD
+        BRB
+
+COLON:
+        0x{CREATE}
+        0x1
+        0x3A00  ; :
+COLON_CFA:
+        JMS {CREATE_CFA}
+        LDM
+        JMP {DOCOL}
+        STN 8
+        INX 8
+        JMS {COMMA_CFA} ; write DOCOL after word header
+        LDM
+        0x1
+        STA {STATE}
+        BRB
+
+SEMICOLON:
+        0x{COLON}
+        0x8001  ; LEN=1, IMMEDIATE flag set
+        0x3B00  ; ;
+SEMICOLON_CFA:
+        LDM
+        0x{EXIT_CFA}
+        STN 8
+        INX 8
+        JMS {COMMA_CFA}
+        CLA
+        STA {STATE}
+        BRB
+
 ; : FIVE 5 ;
 FIVE:
-        0x{COMMA}
+        0x{SEMICOLON}
         0x4
         0x4649  ; FI
         0x5645  ; VE
@@ -395,8 +457,8 @@ EXEC_EXIT:
 ; NOTE: WB_INIT and EIGHT need to fit on same page!
 ; ============================================================
 OUTER:
-        LDX 7,{:I_RSP_INIT}    ; X7 = return stack base (RSP)
-        LDX 8,{:I_SP_INIT}     ; X8 = data stack base (DSP)
+        LDX 7,{:RSP_INIT}       ; X7 = return stack base (RSP)
+        LDX 8,{:SP_INIT}        ; X8 = data stack base (DSP)
 
 I_LOOP:
         JMS {WORD}              ; tokenise next word into WORDBUF
@@ -406,11 +468,24 @@ I_LOOP:
         JMS {FIND}
         LDA {CFAOUT}
         JAZ {I_TRY_NUMBER}      ; miss → try interpreting as a number
-
         XCH 0                   ; X0 = CFA
+
+        LDA {STATE}
+        JAZ {I_EXECUTE}         ; STATE=0 means always execute
+        LDA {IMMOUT}
+        JAZ {I_COMPILE}         ; STATE=1 and word not immediate: compile
+
+I_EXECUTE:                      ; expects CFA in X0
         LDX 9,{:EXEC_THREAD_PTR} ; X9 = address of EXEC_THREAD (sentinel IP)
         JSN 0                   ; execute CFA; returns to JMP {NEXT}
         JMP {NEXT}              ; dispatch via NEXT loop
+
+I_COMPILE:                      ; expects CFA in X0
+        XCH 0
+        STN 8
+        INX 8
+        JMS {COMMA_CFA}
+        JMP {I_LOOP}
 
 I_TRY_NUMBER:
         JMS {NUMBER}
@@ -419,6 +494,14 @@ I_TRY_NUMBER:
         LDA {NUMVAL}
         STN 8                   ; *SP = value
         INX 8                   ; SP++
+        LDA {STATE}
+        JAZ {I_LOOP}
+        LDM                     ; if STATE=1, comma LIT <num> instead
+        0x{LIT_CFA}
+        STN 8
+        INX 8
+        JMS {COMMA_CFA}
+        JMS {COMMA_CFA}
         JMP {I_LOOP}
 
 I_DONE:
@@ -431,11 +514,6 @@ I_ERROR:
         0x1
         STA {ERRFLAG}           ; ERRFLAG = 1 (unknown token)
         HLT
-
-I_RSP_INIT:
-        0xC00                   ; return stack base (X7 = RSP)
-I_SP_INIT:
-        0xD00                   ; data stack base (X8 = DSP)
 
 ; ============================================================
 ; WORD — reads INP 1, writes WORDBUF
@@ -511,7 +589,7 @@ F_LOOP:
         STM
 F_SCRATCH:
         0x0                     ; scratch cell: current entry address
-        LDX 5,{:F_SCRATCH}
+        LDX 5,{:F_SCRATCH}      ; only way to copy a value is through storing in memory!
         INX 5                   ; X5 → length/flags word
 
         LDN 5
@@ -647,14 +725,36 @@ N_FAIL:
 ; Shared read-only constants (used by WORD, FIND, and NUMBER)
 ; ============================================================
 
+RSP_INIT:
+        0xC00                   ; return stack base (X7 = RSP)
+SP_INIT:
+        0xD00                   ; data stack base (X8 = DSP)
+
 WB_INIT:
-        0xE10                   ; WORDBUF base address
+        0x{WORDBUF}             ; WORDBUF base address
 
 EIGHT:
         0x8                     ; shift count (used in WORD and NUMBER)
+
+ORG E00 ; sysvars, ending with room for wordbuf
 
 HEAD:
         0x{DOUBLE}              ; last valid entry in dictionary
 
 DP:
         0x{DICT_END}            ; first free cell after dictionary
+
+STATE:                          ; STATE=0 means we execute, 1 we compile
+        0x0
+
+CFAOUT:                         ; FIND output: CFA of found word, or 0 on miss
+        0x0
+IMMOUT:                         ; FIND output: non-zero if word is IMMEDIATE
+        0x0
+NUMVAL:                         ; NUMBER output: parsed value
+        0x0
+NUMOK:                          ; NUMBER output: non-zero on success
+        0x0
+ERRFLAG:                        ; interpreter output: 0 - ok, 1 = unknown token
+        0x0
+WORDBUF:                        ; WORD output / FIND needle / NUMBER input

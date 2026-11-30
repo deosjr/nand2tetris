@@ -14,6 +14,7 @@ func main() {
 	asmPath := flag.String("asm", "asm/interpreter.asm", "Forth kernel source for the debugger")
 	input := flag.String("input", "3 5 + DOUBLE", "Forth token input for the debugger")
 	printPath := flag.String("print", "", "write a printable HTML listing of the kernel to this file and exit")
+	flag.StringVar(&forthPreludePath, "prelude", forthPreludePath, "Forth source the machine reads before the input; a missing file means none")
 	flag.Parse()
 
 	if *printPath != "" {
@@ -36,7 +37,7 @@ func main() {
 	}
 
 	if *web != "" {
-		scenario, err := newForthScenario(*asmPath, *input)
+		scenario, err := newForthScenario(*asmPath, parseInput(*input))
 		if err != nil {
 			log.Fatal(err)
 		}

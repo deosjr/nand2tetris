@@ -24,13 +24,26 @@ var debuggerTemplates = template.Must(template.New("").Funcs(template.FuncMap{
 		if n > len(s) {
 			n = len(s)
 		}
+		return showInput(s[:n])
+	},
+	// The prelude is shown with its line breaks, unlike the one-line input.
+	"preconsumed": func(s string, n int) string {
+		if n > len(s) {
+			n = len(s)
+		}
 		return s[:n]
+	},
+	"prerest": func(s string, n int) string {
+		if n > len(s) {
+			n = len(s)
+		}
+		return s[n:]
 	},
 	"rest": func(s string, n int) string {
 		if n > len(s) {
 			n = len(s)
 		}
-		return s[n:]
+		return showInput(s[n:])
 	},
 }).ParseFS(templateFS, "templates/debugger.html"))
 
@@ -63,6 +76,7 @@ func serveDebugger(d *debugger, addr string) error {
 		"step":       d.cmdStep,
 		"word":       d.cmdWord,
 		"entry":      d.cmdEntry,
+		"prelude":    d.cmdPrelude,
 		"run":        d.cmdRun,
 		"pause":      d.cmdPause,
 		"back":       d.cmdBack,
@@ -122,7 +136,7 @@ func serveDebugger(d *debugger, addr string) error {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
-		d.cmdInput(r.FormValue("input"))
+		d.cmdInput(parseInput(r.FormValue("input")))
 		panel(w)
 	})
 

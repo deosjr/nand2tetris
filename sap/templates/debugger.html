@@ -62,6 +62,7 @@
   .stack td.top { font-weight:bold; }
   .tape { white-space:pre-wrap; word-break:break-all; }
   .tape .done { background:#e0dcd0; color:var(--muted); }
+  .tape.prelude { font-size:.85em; margin-bottom:.3rem; }
   .tape .todo { background:#fff; }
   form.inline { display:flex; gap:.4rem; margin-top:.4rem; }
   form.inline input { flex:1; font:inherit; padding:.2rem .4rem; border:1px solid var(--line); border-radius:4px; }
@@ -106,15 +107,17 @@
   {{else}}
   <button hx-post="/cmd/run"   hx-trigger="click, keydown[key=='r'&&target.tagName!='INPUT'] from:body">run<kbd>r</kbd></button>
   {{end}}
-  <button hx-post="/cmd/entry" hx-trigger="click, keydown[key=='e'&&target.tagName!='INPUT'] from:body">to entry<kbd>e</kbd></button>
+  <button hx-post="/cmd/entry" hx-trigger="click, keydown[key=='e'&&target.tagName!='INPUT'] from:body" title="run past the bootloader to the start of the kernel">to entry<kbd>e</kbd></button>
+  {{if .Prelude}}<button hx-post="/cmd/prelude" hx-trigger="click, keydown[key=='p'&&target.tagName!='INPUT'] from:body" title="run until the prelude has been read and your input is next">past prelude<kbd>p</kbd></button>{{end}}
   <button hx-post="/cmd/back"  hx-trigger="click, keydown[key=='b'&&target.tagName!='INPUT'] from:body" {{if eq .History 0}}disabled{{end}}>back<kbd>b</kbd></button>
   <button hx-post="/cmd/reset" hx-trigger="click, keydown[key=='0'&&target.tagName!='INPUT'] from:body">reset<kbd>0</kbd></button>
-  <button hx-post="/cmd/reassemble" hx-trigger="click, keydown[key=='a'&&target.tagName!='INPUT'] from:body" title="re-read asm/interpreter.asm and reboot">reassemble<kbd>a</kbd></button>
+  <button hx-post="/cmd/reassemble" hx-trigger="click, keydown[key=='a'&&target.tagName!='INPUT'] from:body" title="re-read asm/interpreter.asm and the prelude, then reboot">reassemble<kbd>a</kbd></button>
   <span class="status">
     tick <b>{{.Ticks}}</b> · PC <b>{{hex3 .PC}}</b>{{if .PCLabel}} <b>{{.PCLabel}}</b>{{end}}
     {{if .Halted}}<span class="halted">HALTED</span>{{else if .Running}}<span class="running">RUNNING</span>{{end}}
     {{if .Stop}}· {{.Stop}}{{end}}
     {{if .AsmError}}<span class="halted">ASM ERROR</span> {{.AsmError}}{{end}}
+    {{if .PreludeError}}<span class="halted">PRELUDE</span> {{.PreludeError}}{{end}}
   </span>
   {{if .Running}}<div hx-get="/poll" hx-trigger="every 120ms"></div>{{end}}
 </header>
@@ -189,10 +192,11 @@
 
   <section>
     <h2>Tapes</h2>
+    {{if .Prelude}}<div class="tape prelude" title="{{.PreludePath}}, read before your input"><span class="muted">pre </span><span class="done">{{preconsumed .Prelude .PreludeHead}}</span><span class="todo">{{prerest .Prelude .PreludeHead}}</span></div>{{end}}
     <div class="tape"><span class="muted">in&nbsp; </span><span class="done">{{consumed .Input .InputHead}}</span><span class="todo">{{rest .Input .InputHead}}</span></div>
     <div class="tape"><span class="muted">out </span>{{.Output}} {{if .OutputHex}}<span class="muted">[{{range .OutputHex}}{{.}} {{end}}]</span>{{end}}</div>
     <form class="inline" hx-post="/input">
-      <input name="input" value="{{.Input}}" placeholder="Forth input, e.g. 3 5 + DOUBLE">
+      <input name="input" value="{{.InputText}}" placeholder="Forth input, e.g. 3 5 + DOUBLE" title="write \n for a newline">
       <button type="submit">load &amp; reset</button>
     </form>
   </section>
@@ -220,7 +224,7 @@
     <h2>Dictionary <span class="muted">(newest first)</span></h2>
     <table class="dict">
       <tr><th>name</th><th>hdr</th><th>CFA</th><th>kind</th></tr>
-      {{range .Dict}}<tr><td {{if .Imm}}class="imm"{{end}}>{{if .Name}}{{.Name}}{{else}}<span class="muted">(sentinel)</span>{{end}}{{if .Imm}} <small>IMM</small>{{end}}</td><td class="muted">{{hex3 .Addr}}</td><td>{{hex3 .CFA}}</td><td class="muted">{{if .Colon}}colon{{else}}primitive{{end}}</td></tr>{{end}}
+      {{range .Dict}}<tr><td {{if .Imm}}class="imm"{{end}}>{{if .Name}}{{.Name}}{{else}}<span class="muted">(sentinel)</span>{{end}}{{if .Imm}} <small>IMM</small>{{end}}{{if .Hidden}} <small class="muted">hidden</small>{{end}}</td><td class="muted">{{hex3 .Addr}}</td><td>{{hex3 .CFA}}</td><td class="muted">{{if .Colon}}colon{{else}}primitive{{end}}</td></tr>{{end}}
     </table>
   </section>
 </div>

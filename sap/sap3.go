@@ -304,7 +304,7 @@ func (c *SAP3) ClockTick() {
 
 	if con.lport && s >= 8 {
 		if device := c.outputDevices[s-8]; device != nil {
-			device.OnPortWrite(c.P[s-8])
+			device.OnPortWrite(c.P[s])
 		}
 	}
 }

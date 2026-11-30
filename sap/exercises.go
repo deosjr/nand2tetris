@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"reflect"
+	"strings"
 )
 
 // An exercise is one step towards a full Forth. The same table drives
@@ -10,17 +11,19 @@ import (
 // and the debugger's exercise panel (explanation, diagram, expected vs
 // actual, and a "check" button that runs the cases).
 //
-// You implement each step in asm/interpreter.asm. An exercise counts as
-// started once every word in Words exists in the dictionary and every
-// label in Labels is defined; until then the test skips it and prints
-// the explanation, so `go test -run TestExercises -v` always tells you
-// what to build next.
+// You implement each step in asm/interpreter.asm, or, from the prelude
+// exercises on, in forth/prelude.fs. An exercise counts as started once
+// every word in Words exists in the assembled dictionary, every label in
+// Labels is defined, and the prelude has a definition for every word in
+// Prelude; until then the test skips it and prints the explanation, so
+// `go test -run TestExercises -v` always tells you what to build next.
 type exercise struct {
 	Key     string   // subtest name, also used by the debugger
 	Title   string   // word(s) being built
 	Worked  bool     // already built: shown as a worked example of the format
 	Words   []string // dictionary words that must exist to count as started
 	Labels  []string // asm labels that must exist to count as started
+	Prelude []string // words the prelude file must define to count as started
 	Goal    string   // one sentence
 	Explain string   // the Forth concept
 	Hints   string   // how to do it on SAP3
@@ -31,7 +34,8 @@ type exercise struct {
 type exerciseCase struct {
 	Input     string
 	WantStack []uint16 // nil: do not check the stack
-	WantErr   uint16   // expected ERRFLAG (0 ok, 1 unknown token)
+	WantErr   uint16   // expected ERRFLAG (0 ok, otherwise the number of errors)
+	WantOut   string   // expected text on the output tape; "" means do not check
 	Check     func(s *Scenario, m *bootedMachine) error
 }
 
@@ -41,6 +45,7 @@ type exerciseResult struct {
 	Pass     bool
 	Message  string
 	GotStack []uint16
+	GotOut   string
 }
 
 const exerciseTickCap = 6_000_000
@@ -50,6 +55,11 @@ const exerciseTickCap = 6_000_000
 func (e exercise) started(s *Scenario) bool {
 	for _, l := range e.Labels {
 		if _, ok := s.Labels[l]; !ok {
+			return false
+		}
+	}
+	for _, w := range e.Prelude {
+		if !s.Prelude.defines(w) {
 			return false
 		}
 	}
@@ -90,7 +100,7 @@ func runCase(s *Scenario, input string) (stack []uint16, errFlag uint16, m *boot
 	const sentinel = uint16(0xDEAD)
 	local := *s
 	local.Input = input
-	local.Program[forthErrFlag] = sentinel
+	local.Program[s.Forth.ErrFlag] = sentinel
 	m = local.Boot()
 	for ticks := 0; !m.cpu.Halted(); ticks++ {
 		if ticks > exerciseTickCap {
@@ -99,7 +109,7 @@ func runCase(s *Scenario, input string) (stack []uint16, errFlag uint16, m *boot
 		m.cpu.ClockTick()
 	}
 	mem := &m.cpu.RAM.mem
-	errFlag = mem[forthErrFlag]
+	errFlag = mem[s.Forth.ErrFlag]
 	if errFlag == sentinel {
 		return nil, errFlag, m, fmt.Errorf("halted without writing ERRFLAG: HLT reached outside the outer loop")
 	}
@@ -120,8 +130,15 @@ func runCase(s *Scenario, input string) (stack []uint16, errFlag uint16, m *boot
 // evaluate runs one case and judges it.
 func (c exerciseCase) evaluate(s *Scenario) exerciseResult {
 	r := exerciseResult{Input: c.Input}
+	if p := s.preludeProblem(); p != "" {
+		r.Message = "the prelude does not load: " + p
+		return r
+	}
 	stack, errFlag, m, err := runCase(s, c.Input)
 	r.GotStack = stack
+	if m != nil {
+		r.GotOut = outputText(m.output.tape)
+	}
 	if err != nil {
 		r.Message = err.Error()
 		return r
@@ -135,6 +152,10 @@ func (c exerciseCase) evaluate(s *Scenario) exerciseResult {
 	}
 	if c.WantStack != nil && !reflect.DeepEqual(stack, c.WantStack) {
 		r.Message = fmt.Sprintf("stack %v, want %v", stack, c.WantStack)
+		return r
+	}
+	if c.WantOut != "" && r.GotOut != c.WantOut {
+		r.Message = fmt.Sprintf("printed %q, want %q", r.GotOut, c.WantOut)
 		return r
 	}
 	if c.Check != nil {
@@ -162,11 +183,135 @@ func findWord(s *Scenario, m *bootedMachine, name string) (dictEntry, error) {
 	mem := &m.cpu.RAM.mem
 	head := mem[s.Labels[s.Forth.HeadLabel]]
 	for _, e := range walkDictionary(mem, head, s.Labels[s.Forth.DocolLabel]) {
-		if e.Name == name {
+		if e.Name == name && !e.Hidden {
 			return e, nil
 		}
 	}
 	return dictEntry{}, fmt.Errorf("word %s is not in the dictionary after running", name)
+}
+
+// headerOf finds the header of name whether or not FIND can see it yet. A
+// definition that is still being compiled may be hidden: either linked in
+// with a spoiled length, or not linked in at all. In the second case the
+// header is located by scanning the dictionary space below DP, newest first.
+func headerOf(s *Scenario, m *bootedMachine, name string) (dictEntry, error) {
+	mem := &m.cpu.RAM.mem
+	docol := s.Labels[s.Forth.DocolLabel]
+	for _, e := range walkDictionary(mem, mem[s.Labels[s.Forth.HeadLabel]], docol) {
+		if e.Name == name {
+			return e, nil
+		}
+	}
+	limit := 0xB00
+	if dp, ok := s.Labels["DP"]; ok {
+		limit = int(mem[dp] & 0xFFF)
+	}
+	packed := packName(name)
+	for a := limit - 2 - len(packed); a >= 0; a-- {
+		if int(mem[a+1]&0x3FFF) != len(name) {
+			continue
+		}
+		match := true
+		for i, w := range packed {
+			if mem[a+2+i] != w {
+				match = false
+				break
+			}
+		}
+		if match {
+			cfa := uint16(a + 2 + len(packed))
+			return dictEntry{
+				Addr: uint16(a), CFA: cfa, Name: name, Len: len(name), Hidden: true,
+				Imm:   mem[a+1]&0x8000 != 0,
+				Colon: mem[cfa] == uint16(0b0110<<12)|docol&0xFFF,
+			}, nil
+		}
+	}
+	return dictEntry{}, fmt.Errorf("no header for %s anywhere in the dictionary", name)
+}
+
+// packName packs a name two characters per cell, high byte first, the way
+// WORD and the dictionary headers store it.
+func packName(name string) []uint16 {
+	out := make([]uint16, (len(name)+1)/2)
+	for i := 0; i < len(name); i++ {
+		if i%2 == 0 {
+			out[i/2] = uint16(name[i]) << 8
+		} else {
+			out[i/2] |= uint16(name[i])
+		}
+	}
+	return out
+}
+
+// notFindable passes when FIND would not return name.
+func notFindable(s *Scenario, m *bootedMachine, name string) error {
+	if e, err := findWord(s, m, name); err == nil {
+		return fmt.Errorf("%s is in the dictionary at %03X, but it should not be findable", name, e.Addr)
+	}
+	return nil
+}
+
+// returnStackEmpty passes when the return stack pointer is at its base.
+func returnStackEmpty(s *Scenario, m *bootedMachine) error {
+	if rsp := m.cpu.X[s.Forth.RSPReg].Out(); rsp != s.Forth.RSBase {
+		return fmt.Errorf("return stack pointer is %03X, want its base %03X", rsp, s.Forth.RSBase)
+	}
+	return nil
+}
+
+// outputText renders the output tape the way the debugger shows it:
+// printable characters as themselves, anything else as \xNN.
+func outputText(tape []uint16) string {
+	var sb strings.Builder
+	for _, w := range tape {
+		if w >= 0x20 && w < 0x7F {
+			sb.WriteByte(byte(w))
+		} else {
+			fmt.Fprintf(&sb, "\\x%02X", w)
+		}
+	}
+	return sb.String()
+}
+
+// showInput and parseInput convert between a token input and its one-line
+// form, in which a newline is written as the two characters \n. The
+// debugger's input box, the -input flag and the printed briefs use the
+// one-line form.
+func showInput(s string) string  { return strings.ReplaceAll(s, "\n", `\n`) }
+func parseInput(s string) string { return strings.ReplaceAll(s, `\n`, "\n") }
+
+// wantText describes what a case expects, for the brief and the debugger.
+func (c exerciseCase) wantText() string {
+	var parts []string
+	if c.WantStack != nil {
+		parts = append(parts, stackString(c.WantStack))
+	}
+	if c.WantOut != "" {
+		parts = append(parts, fmt.Sprintf("prints %q", c.WantOut))
+	}
+	if c.WantErr != 0 {
+		parts = append(parts, fmt.Sprintf("ERRFLAG %d", c.WantErr))
+	}
+	if len(parts) == 0 {
+		return "custom check"
+	}
+	if c.Check != nil {
+		parts = append(parts, "and a check")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func stackString(st []uint16) string {
+	parts := make([]string, len(st))
+	for i, v := range st {
+		if v > 0x7FFF {
+			parts[i] = strings.ToUpper(strings.TrimPrefix(hex4(v), "0x")) + "(-" + itoa(int(0x10000-int(v))) + ")"
+		} else {
+			parts[i] = itoa(int(v))
+		}
+	}
+	return "[" + strings.Join(parts, " ") + "]"
 }
 
 func cell(s *Scenario, m *bootedMachine, label string) (uint16, error) {
@@ -175,6 +320,22 @@ func cell(s *Scenario, m *bootedMachine, label string) (uint16, error) {
 		return 0, fmt.Errorf("label %s is not defined", label)
 	}
 	return m.cpu.RAM.mem[a], nil
+}
+
+// scratchFree reports an error when addr, a cell a test writes to through
+// Forth, is one the kernel uses itself. Without it a moved system variable
+// would make the test fail for a reason that has nothing to do with the
+// word under test.
+func scratchFree(s *Scenario, addr uint16) error {
+	if s.assembled(addr) {
+		return fmt.Errorf("this test stores to %03X, which your source now assembles a word into: keep %03X free", addr, addr)
+	}
+	for _, r := range s.Regions {
+		if r.Class != "code" && addr >= r.Start && addr <= r.End {
+			return fmt.Errorf("this test stores to %03X, which is inside %s (%03X-%03X): keep %03X free", addr, r.Name, r.Start, r.End, addr)
+		}
+	}
+	return nil
 }
 
 func expectCell(m *bootedMachine, addr uint16, want uint16, what string) error {
@@ -524,9 +685,19 @@ highlighted as changed.`,
    3680 @        pushes RAM[0xE60]       ( -- 7 )`,
 		Cases: []exerciseCase{
 			{Input: "7 3680 ! 3680 @", WantStack: []uint16{7},
-				Check: func(s *Scenario, m *bootedMachine) error { return expectCell(m, 0xE60, 7, "after !") }},
+				Check: func(s *Scenario, m *bootedMachine) error {
+					if err := scratchFree(s, 0xE60); err != nil {
+						return err
+					}
+					return expectCell(m, 0xE60, 7, "after !")
+				}},
 			{Input: "7 3680 !", WantStack: []uint16{},
-				Check: func(s *Scenario, m *bootedMachine) error { return expectCell(m, 0xE60, 7, "after !") }},
+				Check: func(s *Scenario, m *bootedMachine) error {
+					if err := scratchFree(s, 0xE60); err != nil {
+						return err
+					}
+					return expectCell(m, 0xE60, 7, "after !")
+				}},
 		},
 	},
 	{
@@ -757,7 +928,7 @@ CREATE with JMS if you gave it a subroutine label.`,
                                ^ CFA      DP ->  ^ next cell`,
 		Cases: []exerciseCase{
 			{Input: ": FOO", Check: func(s *Scenario, m *bootedMachine) error {
-				foo, err := findWord(s, m, "FOO")
+				foo, err := headerOf(s, m, "FOO")
 				if err != nil {
 					return err
 				}
@@ -803,7 +974,7 @@ pays off.`,
                                                                     ^ DP`,
 		Cases: []exerciseCase{
 			{Input: ": FOO DUP 5", Check: func(s *Scenario, m *bootedMachine) error {
-				foo, err := findWord(s, m, "FOO")
+				foo, err := headerOf(s, m, "FOO")
 				if err != nil {
 					return err
 				}
@@ -868,6 +1039,570 @@ execute.`,
 			{Input: ": TWICE 2 * ; 21 TWICE", WantStack: []uint16{42}},
 		},
 	},
+	{
+		Key:    "REVEAL",
+		Title:  "hide a word until ;",
+		Labels: []string{"REVEAL"},
+		Goal:   "A definition must not find itself: publish the new word at ; instead of at :.",
+		Explain: `Right now CREATE stores the new header in HEAD at once, so while FOO is
+being compiled FIND already returns FOO. Two things go wrong. A slip
+that mentions the word inside itself compiles silently into endless
+recursion. And the standard idiom of redefining a word in terms of its
+old self cannot work:
+
+    : X 10 ;   : X X 1 + ;   X        should leave 11
+
+In standard Forth the second X calls the first, because a word stays
+invisible until its ; is reached. There are two classic ways to do it.
+
+Reveal: do not link the header into the chain until ;.
+Smudge: link it in, but spoil its LEN cell so FIND cannot match it, and
+repair the cell at ;.
+
+Either one passes. CREATE used on its own keeps publishing at once; only
+: hides.`,
+		Hints: `Reveal needs one new cell next to HEAD, say PENDING. In :, right after
+the call to CREATE, HEAD holds the new header. Save that in PENDING, then
+put HEAD back to what it was. The old value is in the new header's LINK
+cell, one LDN away. In ;, copy PENDING to HEAD.
+
+Smudge needs no cell. FIND masks LEN with 0x7FFF before comparing, so
+setting bit 14 on the LEN cell at HEAD+1 (ORM 0x4000) gives a length no
+token can have. ; clears it again (ANM 0xBFFF).
+
+Put the label REVEAL on the instructions in ; that make the word
+visible. The test uses that label to see that you have started.`,
+		Diagram: `   : X X 1 + ;
+     | |
+     | FIND runs here: it must return the old X, not the new one
+     the header of the new X is built here
+
+   while compiling:   FIND sees  ... old X ...
+   after ;        :   FIND sees  new X, then ... old X ...`,
+		Cases: []exerciseCase{
+			{Input: ": X 10 ; : X X 1 + ; X", WantStack: []uint16{11}},
+			{Input: ": FOO FOO", WantErr: 1},
+			{Input: ": SQ DUP * ; 7 SQ", WantStack: []uint16{49}},
+			{Input: ": ONE 1 ; : TWO ONE ONE + ; TWO", WantStack: []uint16{2}},
+		},
+	},
+	{
+		Key:   "EMIT",
+		Title: "EMIT  ( c -- )",
+		Words: []string{"EMIT"},
+		Goal:  "Send one character to the output tape: the machine's first way to say something.",
+		Explain: `So far every result had to be read off the stack in the debugger. EMIT
+takes a character code from the stack and writes it to the output
+device. Everything a Forth prints, from numbers to error messages, goes
+through EMIT.
+
+The machine has an output tape on port 8. The debugger shows it under
+Tapes, as text and as raw words. The tests read it back as a string.`,
+		Hints: `OUT n sends A to port n, so the whole word is a pop and OUT 8.
+Character codes are ASCII: 72 is H, 73 is I, 42 is *, 32 is a space.`,
+		Diagram: `   72 EMIT 73 EMIT        out: HI        stack empty`,
+		Cases: []exerciseCase{
+			{Input: "72 EMIT 73 EMIT", WantStack: []uint16{}, WantOut: "HI"},
+			{Input: "42 DUP DUP EMIT EMIT EMIT", WantStack: []uint16{}, WantOut: "***"},
+			{Input: ": STAR 42 EMIT ; STAR STAR", WantStack: []uint16{}, WantOut: "**"},
+		},
+	},
+	{
+		Key:   "SLASHMOD",
+		Title: "/MOD  ( n d -- rem quot )",
+		Words: []string{"/MOD"},
+		Goal:  "Division with remainder by repeated subtraction: the tool for taking a number apart into digits.",
+		Explain: `SAP3 cannot divide, just as it cannot multiply. /MOD divides n by d and
+leaves both results: the remainder below, the quotient on top. Printing
+a number needs exactly this pair, since n 10 /MOD gives the last digit
+and the rest of the number.
+
+Subtract d from n until the result goes negative, counting the rounds.
+The count is the quotient. The last subtraction went one too far, so add
+d back once to get the remainder.
+
+This version is for n from 0 to 32767 and d above 0. The sign bit is how
+the loop notices that it has gone too far, so it cannot also be part of
+n. Dividing by zero would never end; treat it as an error instead.`,
+		Hints: `Keep the running value in A and the count in an X register: CLA / XCH n
+zeroes it, INX n counts. Leave X8 pointing at d, then SBN 8 subtracts and
+ADN 8 adds back. JAM leaves the loop. Store the remainder over n and the
+quotient over d.
+For d = 0, test first and JMP {I_ERROR}, as CREATE does for a missing
+name.`,
+		Diagram: `   17 5 /MOD
+   A:  17 -> 12 -> 7 -> 2 -> -3      three rounds stayed non-negative
+                             +5      one step back: remainder 2
+   [ 17 5 ]  ->  [ 2 3 ]             rem 2, quot 3`,
+		Cases: []exerciseCase{
+			{Input: "17 5 /MOD", WantStack: []uint16{2, 3}},
+			{Input: "20 5 /MOD", WantStack: []uint16{0, 4}},
+			{Input: "3 5 /MOD", WantStack: []uint16{3, 0}},
+			{Input: "0 5 /MOD", WantStack: []uint16{0, 0}},
+			{Input: "12345 10 /MOD", WantStack: []uint16{5, 1234}},
+			{Input: "7 0 /MOD", WantErr: 1},
+		},
+	},
+	{
+		Key:   "DOT",
+		Title: ".  ( n -- )",
+		Words: []string{"."},
+		Goal:  "Print a number in decimal, followed by a space.",
+		Explain: `. (dot) pops a number and prints it as signed decimal with one space
+after it, so that 1 . 2 . prints "1 2 ".
+
+n 10 /MOD produces the digits from the right: 123 gives 3, then 2, then
+1. They have to be printed from the left. A stack reverses order for
+free: push each remainder, count them, then pop and print that many.
+The data stack is right there, and the digits sit safely on top of
+whatever the caller left on it.
+
+A digit becomes its character by adding 48, the code of "0". Zero still
+prints one digit, which falls out by itself if you divide first and test
+afterwards. For a negative number print "-" (45) and carry on with the
+magnitude.`,
+		Hints: `You can call /MOD from machine code: push the number and 10, then JMS to
+the label on your /MOD code. It returns with rem and quot on the stack.
+Pop quot. If it is zero the dividing is done; otherwise push it back and
+go round again. The remainders pile up underneath by themselves.
+Count digits in a register /MOD does not use, and loop the printing with
+DSZ. Test the sign with JAM before the first division; CMA then ADM 1
+negates A. Mind that LDM overwrites A when you load the "-".
+Inside /MOD you are two levels deep on the hardware stack, which is fine.`,
+		Diagram: `   123 .
+   divide:  [ 123 ] -> [ 3 12 ] -> [ 3 2 1 ] -> [ 3 2 1 0 ]    quot 0: stop
+   print :  pop 1, pop 2, pop 3, each + 48          out: 123 and a space`,
+		Cases: []exerciseCase{
+			{Input: "7 .", WantStack: []uint16{}, WantOut: "7 "},
+			{Input: "42 .", WantStack: []uint16{}, WantOut: "42 "},
+			{Input: "0 .", WantStack: []uint16{}, WantOut: "0 "},
+			{Input: "12345 .", WantStack: []uint16{}, WantOut: "12345 "},
+			{Input: "1 2 + . 10 .", WantStack: []uint16{}, WantOut: "3 10 "},
+			{Input: "9 42 .", WantStack: []uint16{9}, WantOut: "42 "},
+			{Input: "3 5 - .", WantStack: []uint16{}, WantOut: "-2 "},
+		},
+	},
+	{
+		Key:   "IMMEDIATE",
+		Title: "IMMEDIATE  ( -- )",
+		Words: []string{"IMMEDIATE"},
+		Goal:  "Let Forth code mark its own words as immediate, so new compiling words can be defined.",
+		Explain: `; is immediate because you wrote 0x8001 into its header by hand.
+IMMEDIATE does the same to the newest word in the dictionary at run
+time: it sets bit 15 of that word's LEN cell. It is used right after the
+closing ; of a definition.
+
+An immediate word runs while a definition is being compiled, instead of
+being compiled into it. That is the hook for extending the compiler
+itself. The next exercises add IF and BEGIN, which are nothing but
+immediate words that use HERE and , at compile time.`,
+		Hints: `HEAD holds the address of the newest header, and LEN is the cell after
+it. Get that address into an X register (LDA {HEAD} / XCH n / INX n),
+then LDN, ORM with 0x8000, STN.
+The debugger's dictionary panel marks the word IMM afterwards.`,
+		Diagram: `   : SEVEN 7 ; IMMEDIATE          LEN of SEVEN: 0005 -> 8005
+   : BAR SEVEN ;
+         |
+         runs right here and pushes 7.   BAR's thread: [ JMP DOCOL ][ EXIT ]`,
+		Cases: []exerciseCase{
+			{Input: ": SEVEN 7 ; IMMEDIATE : BAR SEVEN ;", WantStack: []uint16{7}, Check: func(s *Scenario, m *bootedMachine) error {
+				seven, err := findWord(s, m, "SEVEN")
+				if err != nil {
+					return err
+				}
+				if !seven.Imm {
+					return fmt.Errorf("LEN cell of SEVEN is %04X, want bit 15 set", m.cpu.RAM.mem[seven.Addr+1])
+				}
+				bar, err := findWord(s, m, "BAR")
+				if err != nil {
+					return err
+				}
+				exit, err := findWord(s, m, "EXIT")
+				if err != nil {
+					return err
+				}
+				return expectCell(m, bar.CFA+1, exit.CFA, "BAR's thread should be empty, first cell")
+			}},
+			{Input: ": SEVEN 7 ; IMMEDIATE : BAR SEVEN ; DROP BAR BAR", WantStack: []uint16{}},
+			{Input: ": SEVEN 7 ; : BAR SEVEN ; BAR", WantStack: []uint16{7}},
+		},
+	},
+	{
+		Key:   "IF_THEN",
+		Title: "IF and THEN",
+		Words: []string{"IF", "THEN"},
+		Goal:  "Conditional code inside a definition, built from 0BRANCH and a hole that is filled in later.",
+		Explain: `flag IF ... THEN runs the part between IF and THEN only when the flag is
+non-zero. You hand-compiled this shape for TEN?: 0BRANCH, a target
+address, the code. Now the compiler does it.
+
+IF cannot know its target yet, because the code after it has not been
+compiled. So it compiles 0BRANCH and a placeholder cell, and leaves the
+address of that cell on the data stack. THEN runs later, at the moment
+when HERE is exactly the address to jump to, and stores HERE into the
+placeholder.
+
+Both are immediate: they run at compile time and their only product is
+cells in the dictionary. The data stack is free for them to pass the
+address along, because compiling leaves it balanced. Nothing of IF or
+THEN exists at run time, only the 0BRANCH they laid down.`,
+		Hints: `IF: comma the CFA of 0BRANCH. Load it with LDM followed by the 0x{...}
+of its code label, as ; does for EXIT. Then push HERE, which is
+LDA {DP}. Then comma a 0 to reserve the cell: the comma pops the 0 and
+leaves HERE on the stack.
+THEN: pop the address into an X register, load HERE, STN through it.
+Both headers need bit 15: LEN is 0x8002 and 0x8004.
+After ": T IF 10 THEN 20 ;" find T's thread in the debugger's memory
+view. The cell after 0BRANCH holds the address of the LIT before 20.`,
+		Diagram: `   : T IF 10 THEN 20 ;
+
+   [ JMP DOCOL ][ 0BRANCH ][ hole ][ LIT ][ 10 ][ LIT ][ 20 ][ EXIT ]
+                              |                   ^
+                              +-------------------+   stored by THEN
+   IF leaves the address of the hole on the stack. THEN pops it.`,
+		Cases: []exerciseCase{
+			{Input: ": T IF 10 THEN 20 ; 1 T", WantStack: []uint16{10, 20}},
+			{Input: ": T IF 10 THEN 20 ; 0 T", WantStack: []uint16{20}},
+			{Input: ": T IF 10 THEN ; 0 T 5 T", WantStack: []uint16{10}},
+			{Input: ": T IF 10 THEN 20 ;", WantStack: []uint16{}, Check: func(s *Scenario, m *bootedMachine) error {
+				t, err := findWord(s, m, "T")
+				if err != nil {
+					return err
+				}
+				zb, err := findWord(s, m, "0BRANCH")
+				if err != nil {
+					return err
+				}
+				if err := expectCell(m, t.CFA+1, zb.CFA, "first thread cell should be 0BRANCH"); err != nil {
+					return err
+				}
+				return expectCell(m, t.CFA+2, t.CFA+5, "the hole should hold the address just past LIT 10")
+			}},
+			{Input: ": ABS DUP 0 < IF 0 SWAP - THEN ; 3 5 - ABS 7 ABS", WantStack: []uint16{2, 7}},
+		},
+	},
+	{
+		Key:   "BRACKET_TICK",
+		Title: "[']  ( \"name\" -- )",
+		Words: []string{"[']"},
+		Goal:  "Get the address of a word into a definition as data: the one tool needed to write compiling words in Forth.",
+		Explain: `IF had to comma the CFA of 0BRANCH. In assembly that was easy: you wrote
+its label and the assembler filled in the address. A definition written
+in Forth has no assembler to ask. It needs a way to say "the address of
+that word, as a number".
+
+['] (bracket-tick) is that way. It is immediate and it parses: it reads
+the next token from the input, looks it up, and compiles LIT followed by
+the word's CFA. When the definition runs later, the CFA is pushed.
+
+    : T ['] DUP ;      T's thread: [ JMP DOCOL ][ LIT ][ DUP_CFA ][ EXIT ]
+
+Notice that DUP is not called, and not compiled as a call either. It is
+looked up while T is being compiled, and from then on it is only a
+number in T's thread. An unknown name is an error, like any unknown
+token.`,
+		Hints: `This is CREATE's opening and the number path of compile mode put
+together. JMS {WORD}, then JMS {FIND}, then look at CFAOUT: zero means
+not found, so JMP {I_ERROR}. Otherwise comma LIT's CFA and then the CFA
+you found, the same two commas the outer loop does for a number.
+The header: LEN is 0x8003 and the name cells are 0x5B27 and 0x5D00.
+The brackets in the name are only a naming habit for immediate words.`,
+		Diagram: `   : T ['] DUP ;      T
+         |
+         runs while T is being compiled: reads "DUP" and finds its CFA
+
+   compile time:  [ LIT ][ DUP_CFA ] goes into T
+   run time    :  T pushes DUP_CFA                 stack [ DUP_CFA ]`,
+		Cases: []exerciseCase{
+			{Input: ": T ['] DUP ; T", Check: func(s *Scenario, m *bootedMachine) error {
+				dup, err := findWord(s, m, "DUP")
+				if err != nil {
+					return err
+				}
+				stack, _, _, err := runCaseStack(s, m)
+				if err != nil {
+					return err
+				}
+				if len(stack) != 1 || stack[0] != dup.CFA {
+					return fmt.Errorf("stack %v, want [%d]: the CFA of DUP, %03X", stack, dup.CFA, dup.CFA)
+				}
+				return nil
+			}},
+			{Input: ": T ['] DUP ;", WantStack: []uint16{}, Check: func(s *Scenario, m *bootedMachine) error {
+				t, err := findWord(s, m, "T")
+				if err != nil {
+					return err
+				}
+				for i, name := range []string{"LIT", "DUP", "EXIT"} {
+					w, err := findWord(s, m, name)
+					if err != nil {
+						return err
+					}
+					if err := expectCell(m, t.CFA+1+uint16(i), w.CFA, "thread cell "+itoa(i+1)+" should be the CFA of "+name); err != nil {
+						return err
+					}
+				}
+				return nil
+			}},
+			{Input: ": T ['] + ['] - ; T", Check: func(s *Scenario, m *bootedMachine) error {
+				plus, err := findWord(s, m, "+")
+				if err != nil {
+					return err
+				}
+				minus, err := findWord(s, m, "-")
+				if err != nil {
+					return err
+				}
+				stack, _, _, err := runCaseStack(s, m)
+				if err != nil {
+					return err
+				}
+				if len(stack) != 2 || stack[0] != plus.CFA || stack[1] != minus.CFA {
+					return fmt.Errorf("stack %v, want [%d %d]: the CFAs of + and -", stack, plus.CFA, minus.CFA)
+				}
+				return nil
+			}},
+			{Input: ": T ['] NOSUCH ;", WantErr: 1},
+		},
+	},
+	{
+		Key:     "ELSE",
+		Title:   "a prelude, and ELSE written in Forth",
+		Prelude: []string{"ELSE"},
+		Goal:    "Move the rest of the language out of assembly: the first word defined in Forth source that the machine reads at start-up.",
+		Explain: `Everything so far lives in interpreter.asm. But the kernel can compile
+now, so new words no longer need assembly. They can be Forth source that
+the machine reads before anything else. That source is called a prelude.
+
+Create the file forth/prelude.fs. The test runner and the debugger put
+its contents on the token tape in front of every input. The kernel does
+not know the difference. It just reads tokens, and by the time it gets
+to your input, the prelude's words are in the dictionary.
+
+The first word to write there is ELSE.
+
+    flag IF a ELSE b THEN      runs a for a true flag, b for a false one
+
+ELSE sits between the two parts and has two jobs. The true part must
+not fall into the false part, so ELSE compiles an unconditional BRANCH
+with a new hole, to be filled by THEN. And IF's hole can be filled now:
+a false flag has to land right behind that BRANCH, at the start of the
+false part. So ELSE takes one hole address off the stack and leaves
+another. THEN needs no change.
+
+Three moments are in play, and it helps to keep them apart:
+  1. the prelude loads :  ELSE itself is compiled
+  2. ELSE runs         :  while some other word T is being compiled
+  3. T runs            :  only the BRANCH that ELSE laid down is left
+['] BRANCH is resolved at moment 1. The commas happen at moment 2.`,
+		Hints: `The file holds ordinary Forth, one definition per line:
+
+    : ELSE ... ; IMMEDIATE
+
+A line that starts with a backslash and a space is a comment. The loader
+drops those lines, because the kernel has no comment word yet.
+
+The body, in the order things have to happen, since HERE moves with
+every comma:
+    ['] BRANCH ,      compile the BRANCH
+    HERE 0 ,          the new hole: leave its address, reserve the cell
+    SWAP              bring IF's hole address to the top
+    HERE SWAP !       point IF's hole at the start of the false part
+Write the stack down after each step. It starts as ( hole1 ) and has to
+end as ( hole2 ).
+
+Words in a definition are looked up when the definition is compiled, so
+everything ELSE uses must already exist: ['] , HERE SWAP ! IMMEDIATE.
+
+In the debugger, "past prelude" (p) runs until the machine has read the
+prelude and is about to read your input. To watch the prelude itself
+being compiled, use "to entry" (e) and then step by word (w). Press
+reassemble (a) after editing the file.`,
+		Diagram: `   : T IF 10 ELSE 20 THEN ;
+
+   [ 0BRANCH ][ hole1 ][ LIT ][ 10 ][ BRANCH ][ hole2 ][ LIT ][ 20 ][ EXIT ]
+                  |                               |      ^            ^
+                  +-------------------------------|------+ by ELSE    |
+                                                  +-------------------+ by THEN`,
+		Cases: []exerciseCase{
+			{Input: ": T IF 10 ELSE 20 THEN ; 1 T 0 T", WantStack: []uint16{10, 20}},
+			{Input: ": T IF 1 ELSE 2 THEN 3 ; 0 T", WantStack: []uint16{2, 3}},
+			{Input: ": T IF 1 ELSE 2 THEN 3 ; 7 T", WantStack: []uint16{1, 3}},
+			{Input: ": T IF 10 ELSE 20 THEN ;", WantStack: []uint16{}},
+			{Input: ": SIGN 0 < IF 45 ELSE 43 THEN EMIT ; 3 5 - SIGN 5 SIGN", WantStack: []uint16{}, WantOut: "-+"},
+		},
+	},
+	{
+		Key:     "BEGIN_UNTIL",
+		Title:   "BEGIN and UNTIL, in Forth",
+		Prelude: []string{"BEGIN", "UNTIL"},
+		Goal:    "A loop: repeat a stretch of code until a flag comes out true.",
+		Explain: `BEGIN ... flag UNTIL repeats the part in between until the flag is true.
+It is the backward twin of IF. There is no hole this time, because a
+backward target is already known when it is needed.
+
+BEGIN compiles nothing at all. It leaves HERE on the stack: the address
+the loop will jump back to. UNTIL compiles 0BRANCH followed by that
+address. A false flag jumps back, a true flag falls through.
+
+With this the language can loop. Words like FACT below are written in
+Forth, compiled by a compiler that is itself partly written in Forth,
+and run by your inner interpreter.`,
+		Hints: `Two more lines in forth/prelude.fs, both IMMEDIATE.
+BEGIN does at compile time exactly what HERE does, so its body is one
+word. UNTIL is two commas: the CFA of 0BRANCH, then the address BEGIN
+left. That address is already on the stack when UNTIL starts. Put the
+CFA on top of it with ['] and think about which of the two the first
+comma takes.
+A loop body must leave the stack as it found it, apart from the flag.
+Step ": T 0 BEGIN 1 + DUP 3 = UNTIL ; T" with w and watch IP jump back.
+Not tested, and one line each once these work: AGAIN, a loop with no
+exit test, is UNTIL with the other branch word.`,
+		Diagram: `   : COUNT 0 BEGIN 1 + DUP 5 = UNTIL ;
+
+   [ LIT ][ 0 ][ LIT ][ 1 ][ + ][ DUP ][ LIT ][ 5 ][ = ][ 0BRANCH ][ addr ][ EXIT ]
+                 ^                                                     |
+                 +-----------------------------------------------------+
+                 BEGIN left this address on the stack; UNTIL compiled it`,
+		Cases: []exerciseCase{
+			{Input: ": COUNT 0 BEGIN 1 + DUP 5 = UNTIL ; COUNT", WantStack: []uint16{5}},
+			{Input: ": T BEGIN 1 UNTIL ;", WantStack: []uint16{}},
+			{Input: ": STARS BEGIN 42 EMIT 1 - DUP 0 = UNTIL DROP ; 3 STARS", WantStack: []uint16{}, WantOut: "***"},
+			{Input: ": DOWN BEGIN DUP . 1 - DUP 0 = UNTIL DROP ; 3 DOWN", WantStack: []uint16{}, WantOut: "3 2 1 "},
+			{Input: ": FACT 1 SWAP BEGIN SWAP OVER * SWAP 1 - DUP 0 = UNTIL DROP ; 5 FACT .", WantStack: []uint16{}, WantOut: "120 "},
+		},
+	},
+	{
+		Key:   "ABORT",
+		Title: "ABORT  ( i*x -- )",
+		Words: []string{"ABORT"},
+		Goal:  "A warm start: throw away both stacks, leave compile state, carry on with the next word of input.",
+		Explain: `When something goes wrong in the middle of a program, the stacks are in
+an unknown state and there is no sensible place to return to. ABORT is
+Forth's answer: do not return at all. Empty the data stack, empty the
+return stack, go back to interpreting, and read the next word.
+
+It is a word like any other, so programs can call it. It is also where
+every error will end up in the next exercise.
+
+Your kernel already contains almost all of it. OUTER loads both stack
+pointers with their start values and falls into the loop.`,
+		Hints: `Clear STATE and JMP {OUTER}. There is no BRB. ABORT never goes back to
+its caller, which may be several colon words deep. Their return
+addresses are on the return stack, and resetting X7 forgets them all.
+The JSN that called ABORT leaves one entry on the hardware stack. That
+stack wraps around, so the entry is simply overwritten later.`,
+		Diagram: `   1 2 3 ABORT 4
+
+   data stack  :  [ 1 2 3 ]  ->  [ ]  ->  [ 4 ]
+   return stack:  anything   ->  [ ]
+   STATE       :  anything   ->  0
+   input       :  carries on with the next token`,
+		Cases: []exerciseCase{
+			{Input: "1 2 3 ABORT 4", WantStack: []uint16{4}},
+			{Input: "1 2 ABORT", WantStack: []uint16{}},
+			{Input: ": BAIL 1 2 ABORT 3 ; BAIL 9", WantStack: []uint16{9}, Check: returnStackEmpty},
+			{Input: ": DEEP ABORT ; : WRAP 5 DEEP 6 ; 1 WRAP 2", WantStack: []uint16{2}, Check: returnStackEmpty},
+		},
+	},
+	{
+		Key:    "ERRORS",
+		Title:  "errors abort instead of halting",
+		Labels: []string{"ERRORS"},
+		Goal:   "An unknown word should cost one error, not the whole session.",
+		Explain: `Today the first unknown token stops the machine, and if it happened
+inside a definition STATE is left at 1. A Forth at a terminal does not
+die on a typing mistake. It rejects the word, aborts, and waits for more.
+
+Make I_ERROR do that: count the error, then go to ABORT. The stacks are
+emptied, STATE is 0 again, and the outer loop reads on.
+
+The machine still has to tell the test how it went. Keep the number of
+errors in a new cell called ERRORS, and at the clean exit copy it to
+ERRFLAG. Zero still means success, and 2 means two errors on the way.
+
+A definition that was being compiled when the error struck is simply
+abandoned. If you hid words by the reveal method it was never linked
+in; with the smudge method it stays in the chain, unfindable.
+
+The inputs below put each bad word last on its line. A newline is
+whitespace to WORD, so nothing depends on that yet. The next exercise
+is about why they are written this way.`,
+		Hints: `ERRORS is one more cell in your variables block, starting at 0.
+I_ERROR: load ERRORS, ADM 1, store it back, JMP to the code of ABORT.
+I_DONE: LDA {ERRORS} where it now has CLA.
+Every path that used to end in I_ERROR's HLT now carries on, including
+CREATE without a name and division by zero.
+Optional and not tested: EMIT a "?" (63) in I_ERROR, so the output tape
+shows that something was rejected.`,
+		Diagram: `   1 FOO          error 1, stack cleared
+   2 BAR          error 2, stack cleared
+   3              end of input
+
+   stack [ 3 ]       ERRORS = 2       ERRFLAG = 2 at HLT`,
+		Cases: []exerciseCase{
+			{Input: "1 FOO\n2", WantStack: []uint16{2}, WantErr: 1},
+			{Input: "1 FOO\n2 BAR\n3", WantStack: []uint16{3}, WantErr: 2},
+			{Input: "42", WantStack: []uint16{42}},
+			{Input: ": T 1 NOSUCH", WantStack: []uint16{}, WantErr: 1, Check: func(s *Scenario, m *bootedMachine) error {
+				state, err := cell(s, m, "STATE")
+				if err != nil {
+					return err
+				}
+				if state != 0 {
+					return fmt.Errorf("STATE = %d after the error, want 0", state)
+				}
+				return notFindable(s, m, "T")
+			}},
+			{Input: "5 7 0 /MOD\n9", WantStack: []uint16{9}, WantErr: 1},
+			{Input: "1 CREATE", WantStack: []uint16{}, WantErr: 1},
+		},
+	},
+	{
+		Key:    "SKIPLINE",
+		Title:  "after an error, skip the rest of the line",
+		Labels: []string{"I_SKIPLINE"},
+		Goal:   "Words that follow a failed word on its line were written assuming it worked. Do not run them.",
+		Explain: `Take ": T 1 NOSUCH 2 ; 5". After the abort the loop reads on: 2 is
+pushed, ; runs outside any definition, 5 is pushed. The rest of the line
+was written for a situation that no longer exists.
+
+Forth's rule is that an error discards the remainder of the line it
+happened on, and the next line starts fresh. Here a line ends at a
+newline character, code 10.
+
+There is a trap. WORD has already consumed the character that ended the
+bad token. If that character was the newline, the line is over, and
+skipping to the next newline would throw away a whole innocent line. So
+the error path has to know which character ended the last token, and
+only WORD can tell it.`,
+		Hints: `In WORD at W_END, A holds (delimiter - 0x21) when a delimiter ended the
+token, and 0 at the end of input. Store that in a new cell before the
+XCH that overwrites A.
+In I_ERROR, after counting, load the cell. Zero means end of input:
+abort. Add 0x17, which is 0x21 - 0x0A. Zero now means the delimiter was
+a newline: abort. Otherwise read characters with INP 1 until one is 0
+or 10, then abort. Put the label I_SKIPLINE on that reading loop.
+INP at the end of the tape keeps returning 0, so the loop cannot hang.`,
+		Diagram: `   1 2 FOO 3 4 \n 5 6
+           |
+           error here: 3 and 4 are read and thrown away,
+           the next line runs normally            stack [ 5 6 ]
+
+   1 FOO \n 5 6
+          |
+          WORD already consumed this newline: skip nothing`,
+		Cases: []exerciseCase{
+			{Input: "1 2 FOO 3 4\n5 6", WantStack: []uint16{5, 6}, WantErr: 1},
+			{Input: "1 FOO\n5 6", WantStack: []uint16{5, 6}, WantErr: 1},
+			{Input: "FOO", WantStack: []uint16{}, WantErr: 1},
+			{Input: "1 2\n3", WantStack: []uint16{1, 2, 3}},
+			{Input: ": T 1 NOSUCH 2 ;\n: U 7 ; U", WantStack: []uint16{7}, WantErr: 1, Check: func(s *Scenario, m *bootedMachine) error {
+				return notFindable(s, m, "T")
+			}},
+			{Input: "FOO BAR\nBAZ\n1", WantStack: []uint16{1}, WantErr: 2},
+		},
+	},
 }
 
 // runCaseStack reads the data stack of a halted machine (for Check funcs).
@@ -880,7 +1615,7 @@ func runCaseStack(s *Scenario, m *bootedMachine) ([]uint16, uint16, *bootedMachi
 	for i := range stack {
 		stack[i] = m.cpu.RAM.mem[s.Forth.DSBase+uint16(i)]
 	}
-	return stack, m.cpu.RAM.mem[forthErrFlag], m, nil
+	return stack, m.cpu.RAM.mem[s.Forth.ErrFlag], m, nil
 }
 
 func exerciseByKey(key string) *exercise {
