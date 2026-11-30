@@ -65,8 +65,40 @@ TIMES_END:
         INX 8
         BRB
 
-EQUALS:
+DIVMOD:
         0x{TIMES}
+        0x4
+        0x2F4D  ; /M
+        0x4F44  ; OD
+DIVMOD_CFA:
+        CLA
+        XCH 1   ; X1 = quot, starting at 0
+        DEX 8
+        LDN 8
+        JAZ {DIV_ZERO}
+        DEX 8
+        LDN 8   ; A = n
+        INX 8   ; X8 points at d
+DIV_LOOP:
+        JAM {DIV_END}
+        SBN 8
+        INX 1
+        JMP {DIV_LOOP}
+DIV_ZERO:
+        JMP {I_ERROR}   ; may want another error later
+DIV_END:
+        DEX 1
+        ADN 8   ; now A = rem
+        DEX 8
+        STN 8
+        INX 8
+        XCH 1
+        STN 8
+        INX 8
+        BRB
+
+EQUALS:
+        0x{DIVMOD}
         0x1
         0x3D00  ; =
 EQUALS_CFA:
@@ -333,9 +365,17 @@ COLON_CFA:
         STN 8
         INX 8
         JMS {COMMA_CFA} ; write DOCOL after word header
+HIDE:
+        LDA {HEAD}
+        XCH 1
+        INX 1
+        LDN 1
+        ORM
+        0x4000
+        STN 1           ; smudge length field, setting bit 14=1
         LDM
         0x1
-        STA {STATE}
+        STA {STATE}     ; set STATE=1
         BRB
 
 SEMICOLON:
@@ -347,14 +387,108 @@ SEMICOLON_CFA:
         0x{EXIT_CFA}
         STN 8
         INX 8
-        JMS {COMMA_CFA}
+        JMS {COMMA_CFA} ; write EXIT_CFA
+REVEAL:
+        LDA {HEAD}
+        XCH 1
+        INX 1
+        LDN 1
+        ANM
+        0xBFFF
+        STN 1           ; undo smudge of length field so we can find new word
         CLA
-        STA {STATE}
+        STA {STATE}     ; set STATE=0
         BRB
+
+IMMEDIATE:
+        0x{SEMICOLON}
+        0x9
+        0x494D  ; IM
+        0x4D45  ; ME
+        0x4449  ; DI
+        0x4154  ; AT
+        0x4500  ; E
+IMMEDIATE_CFA:
+        LDA {HEAD}
+        XCH 1
+        INX 1
+        LDN 1
+        ORM
+        0x8000
+        STN 1
+        BRB
+
+EMIT:
+        0x{IMMEDIATE}
+        0x4
+        0x454D  ; EM
+        0x4954  ; IT
+EMIT_CFA:
+        DEX 8
+        LDN 8
+        OUT 8
+        BRB
+
+DOT:
+        0x{EMIT}
+        0x1
+        0x2E00  ; .
+DOT_CFA:
+        CLA
+        XCH 2
+        DEX 8
+        LDN 8
+        JAM {DOT_NEGATIVE}
+DOT_POSITIVE:
+        INX 8
+DOT_FROM_NEG:
+        LDM
+        0xA     ; 10
+        STN 8
+        INX 8
+        JMS {DIVMOD_CFA}
+        INX 2
+        DEX 8
+        LDN 8
+        JAZ {DOT_LOOP}
+        JMP {DOT_POSITIVE}
+DOT_NEGATIVE:
+        CMA
+        ADM
+        0x1
+        STN 8
+        INX 8
+        LDM
+        0x2D    ; -
+        STN 8
+        INX 8
+        JMS {EMIT_CFA}
+        JMP {DOT_FROM_NEG}
+DOT_LOOP:
+        DEX 8
+        LDN 8
+        ADM
+        0x30    ; + 48
+        STN 8
+        INX 8
+        JMS {EMIT_CFA}
+        DSZ 2
+        JMP {DOT_LOOP}
+DOT_END:
+        LDM
+        0x20    ; space
+        STN 8
+        INX 8
+        JMS {EMIT_CFA}
+        BRB
+
+; ===========================
+; Hand-crafted compiled words
+; ===========================
 
 ; : FIVE 5 ;
 FIVE:
-        0x{SEMICOLON}
+        0x{DOT}
         0x4
         0x4649  ; FI
         0x5645  ; VE
