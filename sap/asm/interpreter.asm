@@ -418,8 +418,28 @@ IMMEDIATE_CFA:
         STN 1
         BRB
 
-IF:
+BTICK:
         0x{IMMEDIATE}
+        0x8003
+        0x5B27  ; ['
+        0x5D00  ; ]
+BTICK_CFA:
+        JMS {WORD}
+        JMS {FIND}
+        LDA {CFAOUT}
+        JAZ {I_ERROR}
+        STN 8
+        INX 8
+        LDM
+        0x{LIT_CFA}
+        STN 8
+        INX 8
+        JMS {COMMA_CFA}
+        JMS {COMMA_CFA}
+        BRB
+
+IF:
+        0x{BTICK}
         0x8002
         0x4946  ; IF
 IF_CFA:
