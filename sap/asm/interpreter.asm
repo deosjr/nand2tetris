@@ -418,8 +418,40 @@ IMMEDIATE_CFA:
         STN 1
         BRB
 
-EMIT:
+IF:
         0x{IMMEDIATE}
+        0x8002
+        0x4946  ; IF
+IF_CFA:
+        LDM
+        0x{BRANCH0_CFA}
+        STN 8
+        INX 8
+        JMS {COMMA_CFA}
+        LDA {DP}        ; HERE
+        STN 8
+        INX 8
+        CLA
+        STN 8
+        INX 8
+        JMS {COMMA_CFA}
+        BRB
+
+THEN:
+        0x{IF}
+        0x8004
+        0x5448  ; TH
+        0x454E  ; EN
+THEN_CFA:
+        DEX 8
+        LDN 8
+        XCH 1
+        LDA {DP}        ; HERE
+        STN 1
+        BRB
+
+EMIT:
+        0x{THEN}
         0x4
         0x454D  ; EM
         0x4954  ; IT
