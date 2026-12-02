@@ -82,7 +82,7 @@ func Or12(a, b [12]bit) (out [12]bit) {
 
 func Xor12(a, b [12]bit) (out [12]bit) {
 	for i := 0; i < 12; i++ {
-		out[i] = Or(a[i], b[i])
+		out[i] = Xor(a[i], b[i])
 	}
 	return out
 }
@@ -125,7 +125,7 @@ func Or16(a, b [16]bit) (out [16]bit) {
 
 func Xor16(a, b [16]bit) (out [16]bit) {
 	for i := 0; i < 16; i++ {
-		out[i] = Or(a[i], b[i])
+		out[i] = Xor(a[i], b[i])
 	}
 	return out
 }

@@ -470,8 +470,19 @@ THEN_CFA:
         STN 1
         BRB
 
-EMIT:
+ABORT:                  ; note: does not undo hardware stack!
         0x{THEN}
+        0x5
+        0x4142  ; AB
+        0x4F52  ; OR
+        0x5400  ; T
+ABORT_CFA:
+        CLA
+        STA {STATE}     ; STATE=0
+        JMP {OUTER}     ; resets both stacks to base
+
+EMIT:
+        0x{ABORT}
         0x4
         0x454D  ; EM
         0x4954  ; IT
@@ -534,13 +545,24 @@ DOT_END:
         JMS {EMIT_CFA}
         BRB
 
+KEY:
+        0x{DOT}
+        0x3
+        0x4B45  ; KE
+        0x5900  ; Y
+KEY_CFA:
+        INP 1
+        STN 8
+        INX 8
+        BRB
+
 ; ===========================
 ; Hand-crafted compiled words
 ; ===========================
 
 ; : FIVE 5 ;
 FIVE:
-        0x{DOT}
+        0x{KEY}
         0x4
         0x4649  ; FI
         0x5645  ; VE
@@ -691,15 +713,27 @@ I_TRY_NUMBER:
         JMP {I_LOOP}
 
 I_DONE:
-        CLA
-        STA {ERRFLAG}           ; ERRFLAG = 0 (success)
+        LDA {ERRORS}
+        STA {ERRFLAG}           ; ERRFLAG = 0 (success), otherwise number of errors
         HLT
 
 I_ERROR:
-        LDM
+        LDA {ERRORS}
+        ADM
         0x1
-        STA {ERRFLAG}           ; ERRFLAG = 1 (unknown token)
-        HLT
+        STA {ERRORS}
+        LDA {WORDEND}
+        JAZ {ABORT_CFA}
+        ADM                     ; delimiter had 0x21 subtracted
+        0x17                    ; 0x21 - 0xA (newline)
+        JAZ {ABORT_CFA}
+I_SKIPLINE:
+        INP 1
+        JAZ {ABORT_CFA}
+        SBM
+        0xA
+        JAZ {ABORT_CFA}
+        JMP {I_SKIPLINE}
 
 ; ============================================================
 ; WORD — reads INP 1, writes WORDBUF
@@ -757,6 +791,7 @@ W_STORE:
         JMP {W_START}
 
 W_END:
+        STA {WORDEND}           ; store delimiter in WORDEND
         XCH 0                   ; A = length
         STN 3                   ; WORDBUF[0] = length
         BRB
@@ -933,6 +968,9 @@ DP:
 STATE:                          ; STATE=0 means we execute, 1 we compile
         0x0
 
+ERRORS:                         ; counts the number of errors encountered
+        0x0
+
 CFAOUT:                         ; FIND output: CFA of found word, or 0 on miss
         0x0
 IMMOUT:                         ; FIND output: non-zero if word is IMMEDIATE
@@ -942,5 +980,7 @@ NUMVAL:                         ; NUMBER output: parsed value
 NUMOK:                          ; NUMBER output: non-zero on success
         0x0
 ERRFLAG:                        ; interpreter output: 0 - ok, 1 = unknown token
+        0x0
+WORDEND:                        ; delimiter we ended last WORD on
         0x0
 WORDBUF:                        ; WORD output / FIND needle / NUMBER input

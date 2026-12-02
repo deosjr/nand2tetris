@@ -1,0 +1,52 @@
+\ IF and THEN are implemented in assembly
+\ but this is what they would look like in Forth
+\ : IF    ['] 0BRANCH , HERE 0 , ; IMMEDIATE
+\ : THEN  HERE SWAP ! ; IMMEDIATE
+
+\ ELSE is the first word we compile instead of hand-craft
+: ELSE ['] BRANCH , HERE 0 , SWAP HERE SWAP ! ; IMMEDIATE
+
+: BEGIN HERE ; IMMEDIATE
+: UNTIL ['] 0BRANCH , , ; IMMEDIATE
+: AGAIN ['] BRANCH , , ; IMMEDIATE
+
+: WHILE ['] 0BRANCH , HERE SWAP 0 , ; IMMEDIATE
+: REPEAT ['] BRANCH , , HERE SWAP ! ; IMMEDIATE
+
+\ ELSE is in there as just any colon word, so we can lookup JMP {DOCOL}
+\ we can improve that once we have more words defined
+: CONSTANT CREATE ['] ELSE @ , ['] LIT , , ['] EXIT , ;
+: VARIABLE HERE 0 , CONSTANT ; 
+
+\ using the fact that = returns either 0 or -1, and we want 0 for both
+: ( BEGIN KEY DUP 0 = SWAP 41 = + UNTIL ; IMMEDIATE
+
+\ assumes strings are a series of memory cells with one ASCII char each
+: TYPE ( addr n -- )
+  BEGIN
+  DUP  ( addr n n )
+  WHILE
+  SWAP ( n addr )
+  DUP  ( n addr addr )
+  @    ( n addr v )
+  EMIT ( n addr )
+  1 +  ( n addr+1 )
+  SWAP ( addr+1 n )
+  1 -  ( addr+1 n-1 )
+  REPEAT DROP DROP ;
+
+  : S" ( string literals )
+    ['] BRANCH ,       ( compile branch )
+    HERE 0 , HERE SWAP ( start hole )
+    BEGIN KEY DUP DUP  ( two checks on key )
+    0 = SWAP           ( check for zero eof )
+    34 = +             ( check for closing quote )
+    0 =                ( reverse the truthiness )
+    WHILE ,            ( write another char )
+    REPEAT DROP        ( clean remaining char )
+    HERE SWAP !        ( fill branch hole )
+    DUP HERE SWAP -    ( length = here - start )
+    SWAP               ( length start )
+    ['] LIT , ,        ( lit start )
+    ['] LIT , , ;      ( lit length )
+    IMMEDIATE

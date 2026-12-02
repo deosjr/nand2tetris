@@ -4,9 +4,13 @@ import (
 	"testing"
 )
 
+// newTestDebugger boots the kernel without the prelude. These tests are
+// about the debugger and count steps from the entry point, so they must not
+// change as forth/prelude.fs grows. prelude_test.go covers the debugger with
+// a prelude loaded.
 func newTestDebugger(t *testing.T, input string) *debugger {
 	t.Helper()
-	s, err := newForthScenario("asm/interpreter.asm", input)
+	s, err := newForthScenarioWith("asm/interpreter.asm", "", input)
 	if err != nil {
 		t.Fatal(err)
 	}

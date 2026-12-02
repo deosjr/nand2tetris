@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"log"
@@ -20,6 +21,12 @@ var debuggerTemplates = template.Must(template.New("").Funcs(template.FuncMap{
 	"hex4": func(v uint16) string { return fmt.Sprintf("%04X", v) },
 	"hex1": func(v int) string { return fmt.Sprintf("%X", v) },
 	"add1": func(v int) int { return v + 1 },
+	// inputVals builds the hx-vals object for loading a case input. Going
+	// through the JSON encoder keeps inputs with double quotes intact.
+	"inputVals": func(input string) (string, error) {
+		b, err := json.Marshal(map[string]string{"input": input})
+		return string(b), err
+	},
 	"consumed": func(s string, n int) string {
 		if n > len(s) {
 			n = len(s)

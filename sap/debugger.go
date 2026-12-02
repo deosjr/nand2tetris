@@ -294,6 +294,10 @@ func (d *debugger) cmdReassemble() {
 		d.asmError = err.Error()
 		return
 	}
+	if err := s.loadKernel(d.scenario.kernelPath); err != nil {
+		d.asmError = err.Error()
+		return
+	}
 	d.asmError = ""
 	d.scenario = s
 	d.results = map[string][]exerciseResult{}
@@ -314,7 +318,7 @@ func (d *debugger) cmdExercise(key string) {
 		return
 	}
 	d.exercise = key
-	if len(ex.Cases) > 0 {
+	if len(ex.Cases) > 0 && ex.Cases[0].Custom == nil {
 		d.scenario.Input = ex.Cases[0].Input
 	}
 	d.reboot()

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -60,7 +61,7 @@ func TestPreludeRunsBeforeInput(t *testing.T) {
 	if p := s.preludeProblem(); p != "" {
 		t.Fatalf("prelude problem: %s", p)
 	}
-	stack, errFlag, _, err := runCase(s, "3 QUAD")
+	stack, errFlag, _, err := runCold(s, "3 QUAD")
 	if err != nil || errFlag != 0 || len(stack) != 1 || stack[0] != 81 {
 		t.Errorf(`"3 QUAD": stack %v, ERRFLAG %d, err %v; want [81]`, stack, errFlag, err)
 	}
@@ -155,5 +156,119 @@ func TestDebuggerPastPrelude(t *testing.T) {
 	d.cmdPrelude()
 	if d.pc() != bare.Labels["I_LOOP"] || len(d.buildView().DStack) != 0 {
 		t.Errorf("no prelude: pc %03X, want I_LOOP with an empty stack", d.pc())
+	}
+}
+
+// The exercise cases do not compile the prelude again each time. They
+// start from the memory it left behind. That shortcut must be invisible:
+// for any input, the stack, the error count and the output have to match
+// a machine that read the prelude from the tape.
+func TestWarmStartMatchesColdBoot(t *testing.T) {
+	// The prelude prints while loading, so the output prefix is covered too.
+	text := testPrelude + "42 EMIT\n"
+	s := preludeScenario(t, text, "")
+	if p := s.preludeProblem(); p != "" {
+		t.Fatalf("prelude problem: %s", p)
+	}
+	if _, _, ok := s.warmStart(); !ok {
+		t.Fatal("no warm start for a clean prelude")
+	}
+	inputs := []string{
+		"",
+		"3 QUAD",
+		"3 QUAD .",
+		": T QUAD 1 + ; 2 T T",
+		"1 NOSUCHWORD\n2",
+		"1 2 NOSUCHWORD 3\n4 ANOTHER",
+		": T 1 NOSUCHWORD ;\n7",
+	}
+	for _, in := range inputs {
+		ws, we, wm, werr := runCase(s, in)
+		cs, ce, cm, cerr := runCold(s, in)
+		if (werr == nil) != (cerr == nil) {
+			t.Errorf("%q: warm err %v, cold err %v", in, werr, cerr)
+			continue
+		}
+		wout, cout := outputText(wm.output.tape), outputText(cm.output.tape)
+		if !reflect.DeepEqual(ws, cs) || we != ce || wout != cout {
+			t.Errorf("%q: warm stack %v ERRFLAG %d printed %q; cold stack %v ERRFLAG %d printed %q",
+				in, ws, we, wout, cs, ce, cout)
+		}
+		// Everything the two machines built must be the same as well.
+		for _, name := range []string{"HEAD", "DP", "STATE"} {
+			if a, ok := s.Labels[name]; ok && wm.cpu.RAM.mem[a] != cm.cpu.RAM.mem[a] {
+				t.Errorf("%q: %s is %03X warm, %03X cold", in, name, wm.cpu.RAM.mem[a], cm.cpu.RAM.mem[a])
+			}
+		}
+	}
+}
+
+// A prelude that does not load gets no warm start, so its problem is
+// reported and nothing runs on a half-built dictionary.
+func TestNoWarmStartForBrokenPrelude(t *testing.T) {
+	s := preludeScenario(t, ": BAD NOSUCHWORD ;\n", "")
+	if _, _, ok := s.warmStart(); ok {
+		t.Error("warm start offered for a prelude with an error")
+	}
+	bare, err := newForthScenarioWith("asm/interpreter.asm", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := bare.warmStart(); ok {
+		t.Error("warm start offered without a prelude")
+	}
+}
+
+// A definition whose ; never takes effect is reported at the line where it
+// starts, even though no single line fails by itself.
+func TestPreludeOpenDefinitionNamesItsLine(t *testing.T) {
+	// Line 3 is compiled into OPEN without complaint, so nothing errors.
+	s := preludeScenario(t, ": SQ DUP * ;\n: OPEN 1 2\nSQ SQ\n", "")
+	p := s.preludeProblem()
+	if !strings.Contains(p, "line 2 (: OPEN 1 2)") || !strings.Contains(p, "inside a definition") {
+		t.Errorf("problem = %q, want it to name line 2 as an open definition", p)
+	}
+	// A definition that spans lines and is closed is fine.
+	s = preludeScenario(t, ": SQ\n  DUP *\n;\n", "")
+	if p := s.preludeProblem(); p != "" {
+		t.Errorf("multi-line definition: %q", p)
+	}
+}
+
+func TestPreludeDefinesSkipsComments(t *testing.T) {
+	write := func(text string) *prelude {
+		p, err := readPrelude(writePrelude(t, text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// Before ( is defined, a bracket is just a token.
+	p := write(": A 1 ;\n")
+	if !p.defines("A") || p.defines("B") {
+		t.Error("plain definition not recognised")
+	}
+	p = write(": ( BEGIN KEY 41 = UNTIL ; IMMEDIATE\n: A ( like : B does ) 1 ;\n( : C 2 ; )\n: D ( n -- n)DUP ;\n: E 5 ;\n")
+	for name, want := range map[string]bool{"(": true, "A": true, "B": false, "C": false, "D": true, "E": true} {
+		if got := p.defines(name); got != want {
+			t.Errorf("defines(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// A word that an exercise first asks for in assembly may move to the
+// prelude later. Its exercise must keep running.
+func TestExerciseWordsMayLiveInThePrelude(t *testing.T) {
+	ex := exercise{Words: []string{"NOSUCHWORDINKERNEL"}}
+	bare, err := newForthScenarioWith("asm/interpreter.asm", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ex.started(bare) {
+		t.Fatal("started without the word anywhere")
+	}
+	s := preludeScenario(t, ": NOSUCHWORDINKERNEL 1 ;\n", "")
+	if !ex.started(s) {
+		t.Error("not started although the prelude defines the word")
 	}
 }

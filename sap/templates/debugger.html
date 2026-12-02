@@ -261,7 +261,8 @@
           <tr><th>input</th><th>expected</th><th>result</th></tr>
           {{range .Cases}}
           <tr class="{{if .IsLoaded}}loaded{{end}}">
-            <td class="load" hx-post="/input" hx-vals='{"input":"{{.Input}}"}' title="load this input and reset">{{.Input}}</td>
+            {{if .Custom}}<td title="this case runs its own procedure; press check">{{.Input}}</td>
+            {{else}}<td class="load" hx-post="/input" hx-vals='{{inputVals .Input}}' title="load this input and reset">{{.Input}}</td>{{end}}
             <td>{{.Want}}</td>
             <td class="{{if .Result}}{{if .Result.Pass}}pass{{else}}fail{{end}}{{end}}">{{if .Result}}{{.Result.Message}}{{else if .Live}}<span class="muted">live: {{.Live}}</span>{{else}}<span class="muted">unchecked</span>{{end}}</td>
           </tr>

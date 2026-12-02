@@ -15,6 +15,7 @@ func main() {
 	input := flag.String("input", "3 5 + DOUBLE", "Forth token input for the debugger")
 	printPath := flag.String("print", "", "write a printable HTML listing of the kernel to this file and exit")
 	flag.StringVar(&forthPreludePath, "prelude", forthPreludePath, "Forth source the machine reads before the input; a missing file means none")
+	flag.StringVar(&forthKernelPath, "kernel", forthKernelPath, "the kernel written in Forth, for the self-compilation exercises; a missing file means none")
 	flag.Parse()
 
 	if *printPath != "" {

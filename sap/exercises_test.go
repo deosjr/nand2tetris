@@ -80,6 +80,9 @@ func needs(ex exercise) string {
 	if len(ex.Prelude) > 0 {
 		parts = append(parts, "definitions in "+forthPreludePath+" of "+strings.Join(ex.Prelude, " "))
 	}
+	if ex.Kernel {
+		parts = append(parts, "the file "+forthKernelPath)
+	}
 	return strings.Join(parts, ", ")
 }
 
@@ -110,14 +113,17 @@ func TestExerciseTable(t *testing.T) {
 			t.Errorf("exercise %d: key %q is empty or used twice", i+1, ex.Key)
 		}
 		seen[ex.Key] = true
-		if len(ex.Words) == 0 && len(ex.Labels) == 0 && len(ex.Prelude) == 0 {
-			t.Errorf("%s: no Words, Labels or Prelude, so it always counts as started", ex.Key)
+		if len(ex.Words) == 0 && len(ex.Labels) == 0 && len(ex.Prelude) == 0 && !ex.Kernel {
+			t.Errorf("%s: no Words, Labels, Prelude or Kernel, so it always counts as started", ex.Key)
 		}
 		if ex.Goal == "" || ex.Explain == "" || ex.Hints == "" || ex.Diagram == "" || len(ex.Cases) == 0 {
 			t.Errorf("%s: goal, explanation, hints, picture and cases are all required", ex.Key)
 		}
 		for _, c := range ex.Cases {
-			if c.WantStack == nil && c.WantOut == "" && c.WantErr == 0 && c.Check == nil {
+			if c.Custom != nil && c.Expect == "" {
+				t.Errorf("%s: custom case %q does not say what it expects", ex.Key, c.Input)
+			}
+			if c.WantStack == nil && c.WantOut == "" && c.WantErr == 0 && c.Check == nil && c.Custom == nil {
 				t.Errorf("%s: case %q checks nothing", ex.Key, c.Input)
 			}
 		}
@@ -187,4 +193,63 @@ func TestHeaderOfFindsHiddenWords(t *testing.T) {
 	if _, err := headerOf(s, m, "NOPE"); err == nil {
 		t.Error("headerOf should fail for a name with no header")
 	}
+}
+
+// Once QUIT exists, the session can be handed to the interpreter written
+// in Forth. This runs the cases of every earlier exercise that way: the
+// same inputs with QUIT in front. Stack, output and error count have to
+// come out as they do under the assembly loop.
+func TestExercisesUnderQuit(t *testing.T) {
+	s, err := newForthScenario("asm/interpreter.asm", "")
+	if err != nil {
+		t.Fatalf("assembling kernel: %v", err)
+	}
+	failed, ran := exercisesUnderQuit(s)
+	if ran == 0 {
+		t.Skip("not started: needs QUIT (exercise 59)")
+	}
+	for _, f := range failed {
+		t.Error(f)
+	}
+	t.Logf("%d cases of the earlier exercises pass with the Forth interpreter in charge", ran-len(failed))
+}
+
+// exercisesUnderQuit returns a line for every case that comes out
+// differently with QUIT in front, and the number of cases it ran.
+func exercisesUnderQuit(s *Scenario) (failed []string, ran int) {
+	quit := exerciseByKey("QUIT")
+	if quit == nil || !quit.started(s) || s.preludeProblem() != "" {
+		return nil, 0
+	}
+	for _, ex := range exercises {
+		if ex.Key == "QUIT" {
+			break
+		}
+		if !ex.started(s) {
+			continue
+		}
+		for _, c := range ex.Cases {
+			if c.Custom != nil {
+				continue
+			}
+			ran++
+			in := "QUIT " + c.Input
+			stack, errFlag, m, err := runCase(s, in)
+			var problem string
+			switch {
+			case err != nil:
+				problem = err.Error()
+			case errFlag != c.WantErr:
+				problem = fmt.Sprintf("ERRFLAG %d, want %d", errFlag, c.WantErr)
+			case c.WantStack != nil && fmt.Sprint(stack) != fmt.Sprint(c.WantStack):
+				problem = fmt.Sprintf("stack %v, want %v", stack, c.WantStack)
+			case c.WantOut != "" && outputText(m.output.tape) != c.WantOut:
+				problem = fmt.Sprintf("printed %q, want %q", outputText(m.output.tape), c.WantOut)
+			}
+			if problem != "" {
+				failed = append(failed, fmt.Sprintf("%s %q: %s", ex.Key, showInput(in), problem))
+			}
+		}
+	}
+	return failed, ran
 }

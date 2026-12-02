@@ -67,16 +67,29 @@ func preludeText(lines []preludeLine) string {
 
 // defines reports whether the prelude contains a colon definition of name.
 // It reads the source text, so it is true as soon as the line is written,
-// whether or not the definition works.
+// whether or not the definition works. A ": NAME" inside a bracket comment
+// does not count. Comments are only skipped once the prelude has defined
+// the comment word itself, since before that a bracket is not a comment.
 func (p *prelude) defines(name string) bool {
 	if p == nil {
 		return false
 	}
+	comments, inComment := false, false
 	for _, l := range p.Lines {
 		fields := strings.Fields(l.Text)
-		for i := 0; i+1 < len(fields); i++ {
-			if fields[i] == ":" && fields[i+1] == name {
-				return true
+		for i, f := range fields {
+			switch {
+			case inComment:
+				inComment = !strings.Contains(f, ")")
+			case comments && f == "(" && !(i > 0 && fields[i-1] == ":"):
+				inComment = true
+			case f == ":" && i+1 < len(fields):
+				if fields[i+1] == name {
+					return true
+				}
+				if fields[i+1] == "(" {
+					comments = true
+				}
 			}
 		}
 	}
@@ -98,38 +111,77 @@ func (s *Scenario) preludeProblem() string {
 	return s.preludeErr
 }
 
+// warmStart returns the state a clean prelude leaves behind: the whole of
+// memory at the moment the machine has read the prelude and found nothing
+// more, and whatever the prelude printed. Loading that image into a fresh
+// machine gives the same Forth as compiling the prelude again, because
+// everything the prelude built lives in memory and the outer loop sets its
+// stack pointers itself. ok is false when there is no prelude or it does
+// not load cleanly; callers then boot the ordinary way.
+func (s *Scenario) warmStart() (image *[4096]uint16, printed []uint16, ok bool) {
+	if s.preludeProblem() != "" || s.warmImage == nil {
+		return nil, nil, false
+	}
+	return s.warmImage, s.warmOut, true
+}
+
 func (s *Scenario) checkPrelude() string {
 	lines := s.Prelude.Lines
 	// run feeds the first n lines and nothing else. strict also demands a
 	// clean finish, which only makes sense for the whole file: a definition
 	// may span lines.
-	run := func(n int, strict bool) string {
+	run := func(n int, strict bool) (string, *bootedMachine) {
 		local := *s
 		local.Prelude = &prelude{Path: s.Prelude.Path, Lines: lines[:n], Text: preludeText(lines[:n])}
-		stack, errFlag, m, err := runCase(&local, "")
+		stack, errFlag, m, err := runCold(&local, "")
 		switch {
 		case err != nil:
-			return err.Error()
+			return err.Error(), m
 		case errFlag != 0:
-			return fmt.Sprintf("ERRFLAG %d: a token is neither a known word nor a number", errFlag)
+			return fmt.Sprintf("ERRFLAG %d: a token is neither a known word nor a number", errFlag), m
 		case !strict:
-			return ""
+			return "", m
 		case len(stack) != 0:
-			return fmt.Sprintf("it leaves %v on the stack", stack)
+			return fmt.Sprintf("it leaves %v on the stack", stack), m
 		}
-		if a, ok := s.Labels["STATE"]; ok && m.cpu.RAM.mem[a] != 0 {
-			return "it ends inside a definition: a ; is missing"
+		if s.compiling(m) {
+			return openDefinition, m
 		}
-		return ""
+		return "", m
 	}
-	whole := run(len(lines), true)
+	whole, m := run(len(lines), true)
 	if whole == "" {
+		s.warmImage = new([4096]uint16)
+		*s.warmImage = m.cpu.RAM.mem
+		s.warmOut = append([]uint16{}, m.output.tape...)
 		return ""
 	}
 	for n := 1; n <= len(lines); n++ {
-		if p := run(n, false); p != "" {
+		if p, _ := run(n, false); p != "" {
 			return fmt.Sprintf("%s line %d (%s): %s", s.Prelude.Path, lines[n-1].Line, lines[n-1].Text, p)
 		}
 	}
+	if whole == openDefinition {
+		// No line fails by itself, yet the file ends in compile state. The
+		// definition at fault starts on the first line from which every
+		// longer prefix also ends in compile state.
+		n := len(lines)
+		for n > 1 {
+			if _, m := run(n-1, false); m == nil || !s.compiling(m) {
+				break
+			}
+			n--
+		}
+		return fmt.Sprintf("%s line %d (%s): %s, or an immediate word in it read the ; as its own input",
+			s.Prelude.Path, lines[n-1].Line, lines[n-1].Text, whole)
+	}
 	return fmt.Sprintf("%s: %s", s.Prelude.Path, whole)
+}
+
+const openDefinition = "it ends inside a definition: a ; is missing"
+
+// compiling reports whether the machine is in compile state.
+func (s *Scenario) compiling(m *bootedMachine) bool {
+	a, ok := s.Labels["STATE"]
+	return ok && m.cpu.RAM.mem[a] != 0
 }

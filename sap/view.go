@@ -77,6 +77,7 @@ type exerciseCaseView struct {
 	Input    string
 	Want     string
 	Result   *exerciseResult
+	Custom   bool   // not an input for the machine: the case runs its own procedure
 	IsLoaded bool   // this case's input is the current machine input
 	Live     string // actual stack of the live machine when halted on this input
 }
@@ -397,7 +398,7 @@ func (d *debugger) buildView() view {
 		}
 		if ev.Selected {
 			for i, c := range ex.Cases {
-				cv := exerciseCaseView{Input: showInput(c.Input), IsLoaded: c.Input == d.scenario.Input, Want: c.wantText()}
+				cv := exerciseCaseView{Input: showInput(c.Input), IsLoaded: c.Input == d.scenario.Input, Want: c.wantText(), Custom: c.Custom != nil}
 				if res, ok := d.results[ex.Key]; ok && i < len(res) {
 					r := res[i]
 					cv.Result = &r

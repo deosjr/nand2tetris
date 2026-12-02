@@ -271,3 +271,47 @@ func TestSAP3ReadASCII(t *testing.T) {
 		t.Errorf("len: got %d want %d", gotX, wantX)
 	}
 }
+
+// The logic instructions, each checked on the machine against the same
+// two operands. XOR and XNM go through the 16-bit XOR gate, which was once
+// built from Or and made both of them compute OR.
+func TestSAP3LogicInstructions(t *testing.T) {
+	run := func(lines ...string) uint16 {
+		t.Helper()
+		prog, err := assembleSAP3FromStrings(lines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cpu := NewSAP3()
+		cpu.LoadProgram(prog)
+		for i := 0; i < 2000 && !cpu.Halted(); i++ {
+			cpu.ClockTick()
+		}
+		if !cpu.Halted() {
+			t.Fatalf("%v did not halt", lines)
+		}
+		return cpu.A.Out()
+	}
+	// A = 12 (1100), B or the immediate = 10 (1010)
+	register := func(op string) uint16 { return run("LDB 6", "LDM", "0xC", op, "HLT", "", "0xA") }
+	immediate := func(op string) uint16 { return run("LDM", "0xC", op, "0xA", "HLT") }
+	cases := []struct {
+		name string
+		got  uint16
+		want uint16
+	}{
+		{"IOR", register("IOR"), 14},
+		{"AND", register("AND"), 8},
+		{"XOR", register("XOR"), 6},
+		{"NOR", register("NOR"), 0xFFF1},
+		{"NAN", register("NAN"), 0xFFF7},
+		{"ORM", immediate("ORM"), 14},
+		{"ANM", immediate("ANM"), 8},
+		{"XNM", immediate("XNM"), 6},
+	}
+	for _, c := range cases {
+		if c.got != c.want {
+			t.Errorf("%s of 12 and 10 = %d, want %d", c.name, c.got, c.want)
+		}
+	}
+}

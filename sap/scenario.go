@@ -150,8 +150,16 @@ type Scenario struct {
 
 	preludeChecked bool
 	preludeErr     string
-	codeSize       int // number of assembled words
-	asmPath        string
+	warmImage      *[4096]uint16   // memory after a clean prelude, see warmStart
+	warmOut        []uint16        // what the prelude printed while loading
+	loaded         map[string]bool // dictionary names once the prelude has loaded
+
+	Kernel     string    // the kernel written in Forth, see selfcompile.go
+	kernelPath string    // where Kernel was read from
+	firstGen   *compiled // Kernel compiled by the assembled kernel
+	secondGen  *compiled // Kernel compiled by the image of firstGen
+	codeSize   int       // number of assembled words
+	asmPath    string
 }
 
 // segmentOf returns the assembled segment containing addr.
@@ -206,6 +214,25 @@ func (s *Scenario) Boot() *bootedMachine {
 	return &bootedMachine{cpu: cpu, program: program, tokens: tokens, output: output, preludeLen: preludeLen}
 }
 
+// bootLoaded builds a machine whose memory already holds the scenario's
+// program, with only the input on the token tape. It is Boot without the
+// bootloader's work of reading the program in through port 0, which
+// costs more ticks than most test inputs do. The machine starts at
+// address 0, where the bootloader would have jumped.
+func (s *Scenario) bootLoaded() *bootedMachine {
+	cpu := NewSAP3()
+	cpu.LoadProgram(s.Program)
+	ascii := make([]uint16, len(s.Input))
+	for i, c := range []byte(s.Input) {
+		ascii[i] = uint16(c)
+	}
+	tokens := &TapeReader{tape: ascii}
+	output := &TapeWriter{}
+	cpu.RegisterInputDevice(tokens, 1)
+	cpu.RegisterOutputDevice(output, 8)
+	return &bootedMachine{cpu: cpu, program: &TapeReader{}, tokens: tokens, output: output}
+}
+
 // Forth kernel memory layout. The source file is the authority: a system
 // variable that the source defines as a label lives wherever that label
 // is. The addresses below are only defaults, handed to the assembler as
@@ -233,7 +260,7 @@ var forthSysvarDefaults = map[string]uint16{
 // second group has no default: those cells exist only as labels.
 var forthSysvarOrder = []string{
 	"CFAOUT", "IMMOUT", "WORDBUF", "NUMVAL", "NUMOK", "ERRFLAG",
-	"HEAD", "DP", "STATE",
+	"HEAD", "DP", "STATE", "ERRORS", "WORDEND",
 }
 
 // The cells the outer loop loads its stack pointers from, under the names
@@ -276,6 +303,9 @@ func newForthScenarioWith(asmPath, preludePath, input string) (*Scenario, error)
 	}
 	for _, w := range words {
 		s.Program[w.Addr] = w.Word
+	}
+	if err := s.loadKernel(forthKernelPath); err != nil {
+		return nil, err
 	}
 
 	// Where each system variable lives: the source's label if it has one,
@@ -410,4 +440,40 @@ func walkDictionary(mem *[4096]uint16, head, docol uint16) []dictEntry {
 		addr = mem[addr] & 0xFFF
 	}
 	return out
+}
+
+// loadKernel reads the kernel's Forth source from path. A missing file
+// leaves the scenario without one.
+func (s *Scenario) loadKernel(path string) error {
+	text, err := readKernel(path)
+	if err != nil {
+		return fmt.Errorf("reading kernel source %s: %w", path, err)
+	}
+	s.Kernel, s.kernelPath = text, path
+	s.firstGen, s.secondGen = nil, nil
+	return nil
+}
+
+// loadedWords returns the names FIND can see once the prelude has loaded.
+// That includes words made by defining words, which no scan of the source
+// text would recognise. It is nil when the prelude does not load cleanly.
+func (s *Scenario) loadedWords() map[string]bool {
+	if s.loaded != nil {
+		return s.loaded
+	}
+	img, _, ok := s.warmStart()
+	if !ok || s.Forth == nil {
+		return nil
+	}
+	s.loaded = map[string]bool{}
+	head, ok := s.Labels[s.Forth.HeadLabel]
+	if !ok {
+		return s.loaded
+	}
+	for _, e := range walkDictionary(img, img[head], s.Labels[s.Forth.DocolLabel]) {
+		if !e.Hidden {
+			s.loaded[e.Name] = true
+		}
+	}
+	return s.loaded
 }
