@@ -88,3 +88,7 @@
 
 : CONSTANT CREATE , DOES> @ ;
 : VARIABLE CREATE 0 , ;
+
+: >BODY ( xt -- addr ) 2 + ;
+: DEFER ( "name" --  ) CREATE 0 , DOES> @ EXECUTE ;
+: IS ( xt "name" --  ) ' >BODY ! ;
