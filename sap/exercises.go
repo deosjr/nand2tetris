@@ -146,13 +146,30 @@ func runCold(s *Scenario, input string) (stack []uint16, errFlag uint16, m *boot
 	return runToHalt(s, local.Boot(), sentinel)
 }
 
+// safeTick advances the machine by one clock tick. A program that has
+// gone astray can run data as code, and some bit patterns are no valid
+// instruction: a register number above 9, for one. The simulator panics
+// on those. Here that becomes an error that says where the machine was.
+func safeTick(m *bootedMachine) (err error) {
+	pc := m.cpu.S.Current()
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the machine ran into an invalid instruction near %03X (%v): it is executing data, after a jump or a return to the wrong place", pc, r)
+		}
+	}()
+	m.cpu.ClockTick()
+	return nil
+}
+
 // runToHalt clocks m until it halts and reads off the result.
 func runToHalt(s *Scenario, m *bootedMachine, sentinel uint16) (stack []uint16, errFlag uint16, _ *bootedMachine, err error) {
 	for ticks := 0; !m.cpu.Halted(); ticks++ {
 		if ticks > exerciseTickCap {
 			return nil, sentinel, m, fmt.Errorf("no HLT after %d ticks: infinite loop, or a word never returns", exerciseTickCap)
 		}
-		m.cpu.ClockTick()
+		if err := safeTick(m); err != nil {
+			return nil, sentinel, m, err
+		}
 	}
 	mem := &m.cpu.RAM.mem
 	errFlag = mem[s.Forth.ErrFlag]
@@ -354,6 +371,28 @@ func expectThread(s *Scenario, m *bootedMachine, name string, want ...any) error
 		}
 	}
 	return nil
+}
+
+// expectConstant checks a word made by CONSTANT. Two shapes are right:
+// the colon word  LIT value EXIT  that the exercise asks for, and the one
+// CREATE , DOES> @  gives once those exist: the code field of a variable,
+// a spare cell that points at the shared behaviour, then the value.
+func expectConstant(s *Scenario, m *bootedMachine, name string, value int) error {
+	e, err := findWord(s, m, name)
+	if err != nil {
+		return err
+	}
+	mem := &m.cpu.RAM.mem
+	if dovar, ok := s.Labels["DOVAR"]; ok && !e.Colon && mem[e.CFA] == 0x6000|dovar {
+		if mem[(e.CFA+1)&0xFFF] == 0 {
+			return fmt.Errorf("%s was made by CREATE but its spare cell is 0: it pushes an address, not its value", name)
+		}
+		if got := mem[(e.CFA+2)&0xFFF]; got != uint16(value) {
+			return fmt.Errorf("%s holds %d behind its spare cell, want %d", name, got, value)
+		}
+		return nil
+	}
+	return expectThread(s, m, name, "LIT", value, "EXIT")
 }
 
 // expectString checks that the top two stack cells are the address and
@@ -2000,7 +2039,7 @@ The abort takes care of the return stack.`,
 			{Input: "3 CONSTANT A 4 CONSTANT B A B * B A -", WantStack: []uint16{12, 1}},
 			{Input: "7 CONSTANT SEVEN : T SEVEN 1 + ; T", WantStack: []uint16{8}},
 			{Input: "7 CONSTANT SEVEN", WantStack: []uint16{}, Check: func(s *Scenario, m *bootedMachine) error {
-				return expectThread(s, m, "SEVEN", "LIT", 7, "EXIT")
+				return expectConstant(s, m, "SEVEN", 7)
 			}},
 			{Input: "1 CONSTANT", WantStack: []uint16{}, WantErr: 1, Check: returnStackEmpty},
 		},

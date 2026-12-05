@@ -65,7 +65,11 @@ func (d *debugger) tick() {
 	if d.halted() {
 		return
 	}
-	d.m.cpu.ClockTick()
+	if err := safeTick(d.m); err != nil {
+		d.m.cpu.Halt = true
+		d.stop = err.Error()
+		return
+	}
 	d.ticks++
 }
 

@@ -110,7 +110,9 @@ func (s *Scenario) compileKernelWithin(program [4096]uint16, withPrelude bool, t
 			c.Err = fmt.Errorf("no HLT after %d ticks while compiling the kernel", tickCap)
 			return c
 		}
-		m.cpu.ClockTick()
+		if c.Err = safeTick(m); c.Err != nil {
+			return c
+		}
 		c.Ticks++
 	}
 	c.ErrFlag = m.cpu.RAM.mem[s.Forth.ErrFlag]

@@ -264,3 +264,19 @@ func exercisesUnderQuit(s *Scenario) (failed []string, ran int) {
 	}
 	return failed, ran
 }
+
+// A program that runs data as code can meet a bit pattern the simulator
+// has no instruction for. That has to come out as a failing case with a
+// message, not as a crash of the test run.
+func TestInvalidInstructionIsReported(t *testing.T) {
+	s, err := newForthScenarioWith("asm/interpreter.asm", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := *s
+	local.Program[s.Labels[s.Forth.EntryLabel]] = 0xF2A0 // XCH 10: there is no X10
+	_, _, _, err = runToHalt(s, local.Boot(), 0xDEAD)
+	if err == nil || !strings.Contains(err.Error(), "invalid instruction") {
+		t.Errorf("err = %v, want a report of an invalid instruction", err)
+	}
+}

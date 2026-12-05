@@ -15,8 +15,8 @@
 
 \ ELSE is in there as just any colon word, so we can lookup JMP {DOCOL}
 \ we can improve that once we have more words defined
-: CONSTANT HEADER ['] ELSE @ , ['] LIT , , ['] EXIT , ;
-: VARIABLE HERE 0 , CONSTANT ; 
+\ : CONSTANT HEADER ['] ELSE @ , ['] LIT , , ['] EXIT , ;
+\ : VARIABLE HERE 0 , CONSTANT ; 
 
 \ using the fact that = returns either 0 or -1, and we want 0 for both
 : ( BEGIN KEY DUP 0 = SWAP 41 = + UNTIL ; IMMEDIATE
@@ -77,4 +77,14 @@
 
 : RECURSE LATEST @ >CFA , ; IMMEDIATE
 
+\ ' STATE @ is the value of JMP {DOVAR}
 : CREATE HEADER [ ' STATE @ ] LITERAL , 0 , ;
+
+\ DOES> compiles code once, reused for each instance of a CREATE
+: (DOES>) R>         ( take return IP after DOES> )
+  LATEST @ >CFA 1 +  ( spare cell of newest word )
+  ! ;                ( fill cell with address )
+: DOES> ['] (DOES>) , ; IMMEDIATE
+
+: CONSTANT CREATE , DOES> @ ;
+: VARIABLE CREATE 0 , ;

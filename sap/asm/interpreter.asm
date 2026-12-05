@@ -764,10 +764,17 @@ DOCOL:
 
 DOVAR:
         INX 0
+        LDN 0                   ; A = spare cell value
         INX 0
-        XCH 0
+        XCH 0                   ; A = value addr, X0 = spare cell value
         STN 8
-        INX 8
+        INX 8                   ; push value addr
+        XCH 0
+        JAZ {DOVAR_END}         ; end if spare cell value = 0
+        XCH 9
+        STN 7
+        INX 7
+DOVAR_END:
         BRB
 
 ; ============================================================
