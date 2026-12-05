@@ -15,7 +15,7 @@
 
 \ ELSE is in there as just any colon word, so we can lookup JMP {DOCOL}
 \ we can improve that once we have more words defined
-: CONSTANT CREATE ['] ELSE @ , ['] LIT , , ['] EXIT , ;
+: CONSTANT HEADER ['] ELSE @ , ['] LIT , , ['] EXIT , ;
 : VARIABLE HERE 0 , CONSTANT ; 
 
 \ using the fact that = returns either 0 or -1, and we want 0 for both
@@ -76,3 +76,5 @@
   + + 1 + ;         ( CFA )
 
 : RECURSE LATEST @ >CFA , ; IMMEDIATE
+
+: CREATE HEADER [ ' STATE @ ] LITERAL , 0 , ;

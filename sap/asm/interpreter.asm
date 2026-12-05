@@ -379,13 +379,13 @@ COMMA_CFA:
         STA {DP}        ; DP++
         BRB
 
-CREATE:
+HEADER:
         0x{COMMA}
         0x6
-        0x4352  ; CR
-        0x4541  ; EA
-        0x5445  ; TE
-CREATE_CFA:
+        0x4845  ; HE
+        0x4144  ; AD
+        0x4552  ; ER
+HEADER_CFA:
         JMS {WORD}
         LDA {WORDBUF}
         JAZ {I_ERROR}
@@ -405,24 +405,24 @@ CREATE_CFA:
         XCH 3           ; X3 = counter
         LDA {WB_INIT}
         XCH 6
-C_INNER:
+H_INNER:
         INX 6 
         LDN 6
         STN 8
         INX 8
         JMS {COMMA_CFA}
         DSZ 3
-        JMP {C_INNER}
+        JMP {H_INNER}
         XCH 2
         STA {LATEST}      ; update LATEST
         BRB
 
 COLON:
-        0x{CREATE}
+        0x{HEADER}
         0x1
         0x3A00  ; :
 COLON_CFA:
-        JMS {CREATE_CFA}
+        JMS {HEADER_CFA}
         LDM
         JMP {DOCOL}
         STN 8
