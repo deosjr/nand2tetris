@@ -195,7 +195,7 @@ func TestWarmStartMatchesColdBoot(t *testing.T) {
 				in, ws, we, wout, cs, ce, cout)
 		}
 		// Everything the two machines built must be the same as well.
-		for _, name := range []string{"HEAD", "DP", "STATE"} {
+		for _, name := range []string{s.Forth.HeadLabel, "DP", "STATE"} {
 			if a, ok := s.Labels[name]; ok && wm.cpu.RAM.mem[a] != cm.cpu.RAM.mem[a] {
 				t.Errorf("%q: %s is %03X warm, %03X cold", in, name, wm.cpu.RAM.mem[a], cm.cpu.RAM.mem[a])
 			}

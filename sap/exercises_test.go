@@ -151,7 +151,7 @@ func TestHeaderOfFindsHiddenWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, dp := s.Labels["HEAD"], s.Labels["DP"]
+	head, dp := s.Labels[s.Forth.HeadLabel], s.Labels["DP"]
 	build := func(link uint16, smudge bool) (*bootedMachine, uint16) {
 		m := s.Boot()
 		mem := &m.cpu.RAM.mem
@@ -206,7 +206,7 @@ func TestExercisesUnderQuit(t *testing.T) {
 	}
 	failed, ran := exercisesUnderQuit(s)
 	if ran == 0 {
-		t.Skip("not started: needs QUIT (exercise 59)")
+		t.Skipf("not started: needs QUIT (exercise %d)", exerciseNumber("QUIT"))
 	}
 	for _, f := range failed {
 		t.Error(f)
@@ -216,6 +216,17 @@ func TestExercisesUnderQuit(t *testing.T) {
 
 // exercisesUnderQuit returns a line for every case that comes out
 // differently with QUIT in front, and the number of cases it ran.
+// exerciseNumber is the position of an exercise in the table, counting
+// from 1, or 0 if there is none with that key.
+func exerciseNumber(key string) int {
+	for i := range exercises {
+		if exercises[i].Key == key {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 func exercisesUnderQuit(s *Scenario) (failed []string, ran int) {
 	quit := exerciseByKey("QUIT")
 	if quit == nil || !quit.started(s) || s.preludeProblem() != "" {

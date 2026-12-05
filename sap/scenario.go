@@ -260,8 +260,13 @@ var forthSysvarDefaults = map[string]uint16{
 // second group has no default: those cells exist only as labels.
 var forthSysvarOrder = []string{
 	"CFAOUT", "IMMOUT", "WORDBUF", "NUMVAL", "NUMOK", "ERRFLAG",
-	"HEAD", "DP", "STATE", "ERRORS", "WORDEND",
+	"HEAD", "LATEST", "DP", "STATE", "ERRORS", "WORDEND",
 }
+
+// forthHeadLabels are the names the kernel has used for the cell that
+// holds the newest dictionary entry. The traditional Forth name for it is
+// LATEST, and a kernel may label the cell that way once it is a word.
+var forthHeadLabels = []string{"HEAD", "LATEST"}
 
 // The cells the outer loop loads its stack pointers from, under the names
 // the kernel has used for them. When the source has one, its value is the
@@ -325,12 +330,19 @@ func newForthScenarioWith(asmPath, preludePath, input string) (*Scenario, error)
 		}
 		return def
 	}
+	headLabel := forthHeadLabels[0]
+	for _, name := range forthHeadLabels {
+		if _, ok := labels[name]; ok {
+			headLabel = name
+			break
+		}
+	}
 	s.Forth = &forthConventions{
 		SPReg: forthSPReg, RSPReg: forthRSPReg, IPReg: forthIPReg,
 		DSBase:    stackBase(forthSPInitLabels, forthDSBase),
 		RSBase:    stackBase(forthRSPInitLabels, forthRSBase),
 		ErrFlag:   s.Sysvars["ERRFLAG"],
-		HeadLabel: "HEAD", DocolLabel: "DOCOL", EntryLabel: "OUTER", LoopLabel: "I_LOOP",
+		HeadLabel: headLabel, DocolLabel: "DOCOL", EntryLabel: "OUTER", LoopLabel: "I_LOOP",
 		WordStepLabels: []string{"NEXT", "I_LOOP"},
 	}
 

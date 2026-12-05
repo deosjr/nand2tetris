@@ -118,7 +118,9 @@ func TestDiffKernel(t *testing.T) {
 // A custom case passes or fails on what its function returns, and a word
 // made by a defining word counts as present once the prelude has loaded.
 func TestCustomCaseAndLoadedWords(t *testing.T) {
-	s := preludeScenario(t, ": MAKER CREATE 7 , ;\nMAKER MADE\n", "")
+	// MAKER uses : and not CREATE, so that the test does not depend on
+	// what the kernel's header-making word is called.
+	s := preludeScenario(t, ": MAKER : ;\nMAKER MADE 7 ;\n", "")
 	ok := exerciseCase{Input: "x", Expect: "y", Custom: func(*Scenario) error { return nil }}
 	if r := ok.evaluate(s); !r.Pass {
 		t.Errorf("custom case returning nil: %+v", r)

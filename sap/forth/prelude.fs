@@ -35,18 +35,44 @@
   1 -  ( addr+1 n-1 )
   REPEAT DROP DROP ;
 
-  : S" ( string literals )
-    ['] BRANCH ,       ( compile branch )
-    HERE 0 , HERE SWAP ( start hole )
-    BEGIN KEY DUP DUP  ( two checks on key )
-    0 = SWAP           ( check for zero eof )
-    34 = +             ( check for closing quote )
-    0 =                ( reverse the truthiness )
-    WHILE ,            ( write another char )
-    REPEAT DROP        ( clean remaining char )
-    HERE SWAP !        ( fill branch hole )
-    DUP HERE SWAP -    ( length = here - start )
-    SWAP               ( length start )
-    ['] LIT , ,        ( lit start )
-    ['] LIT , , ;      ( lit length )
-    IMMEDIATE
+: SWORKER ( string literals )
+  ['] BRANCH ,       ( compile branch )
+  HERE 0 , HERE SWAP ( start hole )
+  BEGIN KEY DUP DUP  ( two checks on key )
+  0 = SWAP           ( check for zero eof )
+  34 = +             ( check for closing quote )
+  0 =                ( reverse the truthiness )
+  WHILE ,            ( write another char )
+  REPEAT DROP        ( clean remaining char )
+  HERE SWAP !        ( fill branch hole )
+  DUP HERE SWAP -    ( length = here - start )
+  SWAP               ( length start )
+  ['] LIT , ,        ( lit start )
+  ['] LIT , , ;      ( lit length )
+
+: S" SWORKER ; IMMEDIATE
+: ." SWORKER ['] TYPE , ; IMMEDIATE
+
+\ : ABORT" POSTPONE IF POSTPONE ." POSTPONE ABORT POSTPONE THEN ; IMMEDIATE
+: ABORT" ['] 0BRANCH , HERE 0 , SWORKER ['] TYPE , ['] ABORT , HERE SWAP ! ; IMMEDIATE
+
+: [COMPILE] ' , ; IMMEDIATE
+\ : WHILE [COMPILE] IF SWAP ; IMMEDIATE
+\ : ." [COMPILE] S" ['] TYPE , ; IMMEDIATE ( no SWORKER needed anymore )
+
+\ STATE is now a word, pushes address of STATE var
+: [ 0 STATE ! ; IMMEDIATE
+: ] 1 STATE ! ;
+: LITERAL ['] LIT , , ; IMMEDIATE
+
+\ same for LATEST (previously: HEAD) and DP
+\ : HERE DP @ ;
+: ALLOT DP @ + DP ! ;
+
+: >CFA
+  1 + DUP @         ( LEN length )
+  16383 AND         ( LEN length 0x3FFF AND )
+  2 /MOD            ( LEN rem quot )
+  + + 1 + ;         ( CFA )
+
+: RECURSE LATEST @ >CFA , ; IMMEDIATE

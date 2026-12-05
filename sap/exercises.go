@@ -1921,7 +1921,8 @@ put them in the right order.
 
 You cannot write IF inside the definition of WHILE to reuse it. IF is
 immediate, so it would run on the spot, while WHILE is being compiled.
-Spell out what IF does. (Standard Forth has POSTPONE for this.)`,
+Spell out what IF does. (Standard Forth has POSTPONE for this. You
+build it later, once FIND is a word.)`,
 		Hints: `Two lines in the prelude, both IMMEDIATE.
 Write the compile-time stack next to each word:
     BEGIN   ( -- start )
@@ -2248,7 +2249,8 @@ ordinary word that is not immediate. Then S" is a one-word immediate
 wrapper around it, and ." is another wrapper that also compiles TYPE.
 
 Standard Forth has POSTPONE for this: "compile a call to the next word,
-even though it is immediate". The helper does the same job by hand.`,
+even though it is immediate". The helper does the same job by hand,
+and POSTPONE itself comes later, once FIND is a word.`,
 		Hints: `Three lines in the prelude replace your one line for S":
     the worker, not immediate, under a name of your choice
     S"   the worker, IMMEDIATE

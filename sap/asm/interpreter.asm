@@ -45,8 +45,71 @@ MINUS_CFA:
         INX 8
         BRB
 
-TIMES:
+AND:
         0x{MINUS}
+        0x3
+        0x414E  ; AN
+        0x4400  ; D
+        DEX 8
+        LDN 8
+        STA {AND_SCRATCH}
+        DEX 8
+        LDN 8
+        ANM
+AND_SCRATCH:
+        0x0
+        STN 8
+        INX 8
+        BRB
+
+OR:
+        0x{AND}
+        0x2
+        0x4F52  ; OR
+        DEX 8
+        LDN 8
+        STA {OR_SCRATCH}
+        DEX 8
+        LDN 8
+        ORM
+OR_SCRATCH:
+        0x0
+        STN 8
+        INX 8
+        BRB
+        
+XOR:
+        0x{OR}
+        0x3
+        0x584F  ; XO
+        0x5200  ; R
+        DEX 8
+        LDN 8
+        STA {XOR_SCRATCH}
+        DEX 8
+        LDN 8
+        XNM
+XOR_SCRATCH:
+        0x0
+        STN 8
+        INX 8
+        BRB
+
+INVERT:
+        0x{XOR}
+        0x6
+        0x494E  ; IN
+        0x5645  ; VE
+        0x5254  ; RT
+        DEX 8
+        LDN 8
+        CMA
+        STN 8
+        INX 8
+        BRB
+
+TIMES:
+        0x{INVERT}
         0x1
         0x2A00  ; *
 TIMES_CFA:
@@ -328,12 +391,12 @@ CREATE_CFA:
         JAZ {I_ERROR}
         STN 8
         INX 8
-        LDA {HEAD}
+        LDA {LATEST}
         STN 8
         INX 8
         LDA {DP}
-        XCH 2           ; X2 = address of new HEAD
-        JMS {COMMA_CFA} ; write HEAD as LINK
+        XCH 2           ; X2 = address of new LATEST
+        JMS {COMMA_CFA} ; write LATEST as LINK
         JMS {COMMA_CFA} ; write LEN
         LDA {WORDBUF}   ; A = LEN
         ADM
@@ -351,7 +414,7 @@ C_INNER:
         DSZ 3
         JMP {C_INNER}
         XCH 2
-        STA {HEAD}      ; update HEAD
+        STA {LATEST}      ; update LATEST
         BRB
 
 COLON:
@@ -366,7 +429,7 @@ COLON_CFA:
         INX 8
         JMS {COMMA_CFA} ; write DOCOL after word header
 HIDE:
-        LDA {HEAD}
+        LDA {LATEST}
         XCH 1
         INX 1
         LDN 1
@@ -389,7 +452,7 @@ SEMICOLON_CFA:
         INX 8
         JMS {COMMA_CFA} ; write EXIT_CFA
 REVEAL:
-        LDA {HEAD}
+        LDA {LATEST}
         XCH 1
         INX 1
         LDN 1
@@ -409,7 +472,7 @@ IMMEDIATE:
         0x4154  ; AT
         0x4500  ; E
 IMMEDIATE_CFA:
-        LDA {HEAD}
+        LDA {LATEST}
         XCH 1
         INX 1
         LDN 1
@@ -418,18 +481,26 @@ IMMEDIATE_CFA:
         STN 1
         BRB
 
-BTICK:
+TICK:
         0x{IMMEDIATE}
-        0x8003
-        0x5B27  ; ['
-        0x5D00  ; ]
-BTICK_CFA:
+        0x1
+        0x2700  ; '
+TICK_CFA:
         JMS {WORD}
         JMS {FIND}
         LDA {CFAOUT}
         JAZ {I_ERROR}
         STN 8
         INX 8
+        BRB
+
+BTICK:
+        0x{TICK}
+        0x8003
+        0x5B27  ; ['
+        0x5D00  ; ]
+BTICK_CFA:
+        JMS {TICK_CFA}
         LDM
         0x{LIT_CFA}
         STN 8
@@ -481,8 +552,26 @@ ABORT_CFA:
         STA {STATE}     ; STATE=0
         JMP {OUTER}     ; resets both stacks to base
 
-EMIT:
+EXECUTE:
         0x{ABORT}
+        0x7
+        0x4558  ; EX
+        0x4543  ; EC
+        0x5554  ; UT
+        0x4500  ; E
+EXECUTE_CFA:
+        DEX 8
+        LDN 8
+        XCH 0           ; DOCOL expects CFA in X0
+        LDN 8
+        ORM
+        0x6000          ; JMP instruction to CFA
+        STA {EXECUTE_JMP}
+EXECUTE_JMP:
+        0x0
+
+EMIT:
+        0x{EXECUTE}
         0x4
         0x454D  ; EM
         0x4954  ; IT
@@ -557,12 +646,47 @@ KEY_CFA:
         BRB
 
 ; ===========================
+; Hand-crafted vars available as words
+; ===========================
+
+STATEVAR:
+        0x{KEY}
+        0x5
+        0x5354  ; ST
+        0x4154  ; AT
+        0x4500  ; E
+        JMP {DOVAR}
+        0x0
+STATE:                          ; STATE=0 means we execute, 1 we compile
+        0x0
+        
+LATESTVAR:
+        0x{STATEVAR}
+        0x6
+        0x4C41  ; LA
+        0x5445  ; TE
+        0x5354  ; ST
+        JMP {DOVAR}
+        0x0
+LATEST:
+        0x{DOUBLE}              ; last valid entry in dictionary
+
+DPVAR:
+        0x{LATESTVAR}
+        0x2
+        0x4450  ; DP
+        JMP {DOVAR}
+        0x0
+DP:
+        0x{DICT_END}            ; first free cell after dictionary
+
+; ===========================
 ; Hand-crafted compiled words
 ; ===========================
 
 ; : FIVE 5 ;
 FIVE:
-        0x{KEY}
+        0x{DPVAR}
         0x4
         0x4649  ; FI
         0x5645  ; VE
@@ -637,6 +761,14 @@ DOCOL:
         XCH 0                   ; A = body start, X0 = caller's IP
         XCH 9                   ; X9 = body start, A = garbage
         BRB                     ; return to NEXT
+
+DOVAR:
+        INX 0
+        INX 0
+        XCH 0
+        STN 8
+        INX 8
+        BRB
 
 ; ============================================================
 ; NEXT — the inner interpreter dispatch loop.
@@ -797,14 +929,14 @@ W_END:
         BRB
 
 ; ============================================================
-; FIND — looks up WORDBUF in the dictionary starting from HEAD
+; FIND — looks up WORDBUF in the dictionary starting from LATEST
 ; Preserved: X8 (SP).  Clobbers: X3..X6, A.
 ; Output: CFAOUT = CFA address (0 on miss), IMMOUT = non-zero if IMMEDIATE.
 ; ============================================================
 
 FIND:
         LDX 4,{:WB_INIT}        ; X4 = WORDBUF address (needle length at *X4)
-        LDA {HEAD}              ; A = address of newest entry in dict
+        LDA {LATEST}              ; A = address of newest entry in dict
 
 F_LOOP:
         STM
@@ -958,15 +1090,6 @@ EIGHT:
         0x8                     ; shift count (used in WORD and NUMBER)
 
 ORG E00 ; sysvars, ending with room for wordbuf
-
-HEAD:
-        0x{DOUBLE}              ; last valid entry in dictionary
-
-DP:
-        0x{DICT_END}            ; first free cell after dictionary
-
-STATE:                          ; STATE=0 means we execute, 1 we compile
-        0x0
 
 ERRORS:                         ; counts the number of errors encountered
         0x0

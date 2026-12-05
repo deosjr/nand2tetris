@@ -7,7 +7,7 @@ import "fmt"
 //	A  words as data          AND OR XOR INVERT, EXECUTE, ', [COMPILE], STATE,
 //	                          [ ] LITERAL, LATEST DP, ALLOT, >CFA, RECURSE
 //	B  defining words         CREATE, DOES>, DEFER
-//	C  the outer loop moves   WORD FIND NUMBER, INTERPRET, QUIT
+//	C  the outer loop moves   WORD FIND NUMBER, POSTPONE, INTERPRET, QUIT
 //	D  an assembler in Forth  one defining word per instruction shape, CODE
 //	E  self-compilation       a target image, headers, labels, the kernel
 //
@@ -184,7 +184,8 @@ time. There it ticks the next name and commas the xt. Two words.
 Modern Forth has POSTPONE, which does this for immediate words and
 does "['] X ," for ordinary ones, so that one word covers both. With
 [COMPILE] for the first case and ['] X , for the second you have the
-same power, and you can see which is which.`,
+same power, and you can see which is which. POSTPONE needs to ask
+whether a word is immediate. You build it once FIND is a word.`,
 		Hints: `One line in the prelude, IMMEDIATE.
 Afterwards two earlier definitions can shrink, if you want to see it
 work. The tests for them stay as they are:
@@ -313,7 +314,8 @@ labels, and Forth uses them through their names.`,
 		Hints: `Two hand-made words exactly like STATE: header, JMP {DOVAR}, 0x0, then
 the cell with its label. The labels HEAD and DP move here together with
 their start values, 0x{...} of your newest word and of DICT_END.
-The Forth name of HEAD's word is LATEST. That is the traditional name.`,
+The Forth name of HEAD's word is LATEST. That is the traditional name.
+You may rename the label HEAD to LATEST as well. The tools accept both.`,
 		Diagram: `   [ header LATEST ][ JMP DOVAR ][ 0 ][ newest header ]      <- label HEAD
    [ header DP     ][ JMP DOVAR ][ 0 ][ first free cell ]    <- label DP
 
@@ -325,7 +327,7 @@ The Forth name of HEAD's word is LATEST. That is the traditional name.`,
 				return topIs(s, m, s.Labels["DP"], "the address of the label DP")
 			}},
 			{Input: "LATEST", Check: func(s *Scenario, m *bootedMachine) error {
-				return topIs(s, m, s.Labels[s.Forth.HeadLabel], "the address of the label HEAD")
+				return topIs(s, m, s.Labels[s.Forth.HeadLabel], "the address of the label "+s.Forth.HeadLabel)
 			}},
 			{Input: ": T ; LATEST @", Check: func(s *Scenario, m *bootedMachine) error {
 				e, err := headerOf(s, m, "T")
@@ -461,7 +463,11 @@ for the spare cell.
 Forth cannot assemble JMP DOVAR, but one word already starts with that
 cell, and @ can fetch it. You did the same for JMP DOCOL in CONSTANT.
 If you redefine VARIABLE afterwards as CREATE and a comma, its cell
-moves behind the header. The tests do not mind either way.`,
+moves behind the header. The tests do not mind either way.
+Another way to the same place: rename the kernel's word to HEADER in
+the assembly, by changing the three name cells of its header. Then
+CONSTANT has to say HEADER, and CREATE is an ordinary new definition
+built on HEADER. The tests accept that as well.`,
 		Diagram: `   CREATE P 1 , 2 , 3 ,
 
    [ LINK ][ 1 ][ P  ][ JMP DOVAR ][ 0 ][ 1 ][ 2 ][ 3 ]
@@ -634,6 +640,76 @@ is how the cases below use them.`,
 			{Input: ": T WORD DROP NUMBER SWAP DROP ; T 12X", WantStack: []uint16{0}},
 			{Input: "1 BYE 2", WantStack: []uint16{1}},
 			{Input: "1 ERROR 2\n3", WantStack: []uint16{3}, WantErr: 1},
+		},
+	},
+	{
+		Key:     "POSTPONE",
+		Title:   "POSTPONE  one word for both kinds",
+		Prelude: []string{"POSTPONE"},
+		Goal:    "Write the standard word that replaced [COMPILE] and ['] X , by asking FIND which kind of word it has.",
+		Explain: `Inside a compiling word you have said the same thing in two ways:
+"when I run, do what the compiler would have done with X".
+
+    X is         the compiler would   so you wrote
+    immediate    run X                [COMPILE] X
+    ordinary     comma X              ['] X ,
+
+You had to know which row X is in. FIND knows: its flag is the
+immediate bit. POSTPONE X reads X, asks FIND, and picks the row.
+
+    : WHILE  POSTPONE IF  SWAP ; IMMEDIATE
+    : ."     POSTPONE S"  POSTPONE TYPE ; IMMEDIATE
+
+S" is immediate and TYPE is not, and the second line does not show
+it. A compiling word written this way reads like the code it lays down.
+
+Row one is a comma, as in [COMPILE]. Row two is the new part. POSTPONE
+runs while some word W is being compiled, and it has the xt of X in
+its hand. It must add code to W so that W, when it runs later, commas
+that xt. So POSTPONE lays down in W what ['] X , lays down:
+
+    [ LIT ][ xt of X ][ , ]
+
+Three moments once more, for an ordinary X:
+  1. W is compiled   :  POSTPONE runs and lays down those three cells
+  2. W runs          :  the three cells comma X into some word T
+  3. T runs          :  X runs`,
+		Hints: `One definition in the prelude, IMMEDIATE.
+WORD DROP FIND leaves ( xt flag ), as in the previous exercise.
+An xt of 0 is a miss: ERROR rejects the token, and the abort tidies up.
+OVER tests the xt without losing either value.
+For row two, LITERAL already lays down LIT and a value. It is
+immediate, so inside POSTPONE it needs [COMPILE] in front. The address
+of the comma word is ['] , and it has to be laid down with a comma:
+['] , ,
+POSTPONE needs only kernel words, ELSE, [COMPILE] and LITERAL. If you
+move those to the top of the prelude, the compiling words after them
+can use POSTPONE. That is optional: the tests for those words do not
+change.`,
+		Diagram: `   : W  POSTPONE IF  POSTPONE +  ; IMMEDIATE
+             |            |
+             |            + is ordinary:  lay down "comma + later"
+             IF is immediate:  lay down a call to IF
+
+   thread of W:  [ JMP DOCOL ][ IF ][ LIT ][ xt of + ][ , ][ EXIT ]
+                                |    \_________________/
+                                |    commas + into the word being
+                                |    compiled when W runs
+                                runs when W runs`,
+		Cases: []exerciseCase{
+			{Input: ": MY-IF POSTPONE IF ; IMMEDIATE : T MY-IF 10 THEN 20 ; 1 T 0 T", WantStack: []uint16{10, 20, 20}},
+			{Input: ": PLUS, POSTPONE + ; IMMEDIATE : T PLUS, ; 3 4 T", WantStack: []uint16{7}},
+			{Input: ": PLUS, POSTPONE + ; IMMEDIATE : T 3 4 PLUS, ;", WantStack: []uint16{}, Check: func(s *Scenario, m *bootedMachine) error {
+				return expectThread(s, m, "T", "LIT", 3, "LIT", 4, "+", "EXIT")
+			}},
+			{Input: ": PLUS, POSTPONE + ; : T 3 4 [ PLUS, ] ; T", WantStack: []uint16{7}},
+			{Input: ": WHILE2 POSTPONE IF SWAP ; IMMEDIATE : DOWN BEGIN DUP WHILE2 DUP . 1 - REPEAT DROP ; 3 DOWN", WantStack: []uint16{}, WantOut: "3 2 1 "},
+			{Input: `: SAY" POSTPONE S" POSTPONE TYPE ; IMMEDIATE : T SAY" HI" 1 ; T`, WantStack: []uint16{1}, WantOut: "HI"},
+			{Input: ": MY-IF POSTPONE IF ;", WantStack: []uint16{}, Check: func(s *Scenario, m *bootedMachine) error {
+				return expectThread(s, m, "MY-IF", "IF", "EXIT")
+			}},
+			{Input: ": T POSTPONE NOSUCH ;", WantStack: []uint16{}, WantErr: 1},
+			{Input: ": T POSTPONE", WantStack: []uint16{}, WantErr: 1},
 		},
 	},
 	{
