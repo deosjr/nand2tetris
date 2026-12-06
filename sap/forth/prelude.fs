@@ -92,3 +92,10 @@
 : >BODY ( xt -- addr ) 2 + ;
 : DEFER ( "name" --  ) CREATE 0 , DOES> @ EXECUTE ;
 : IS ( xt "name" --  ) ' >BODY ! ;
+
+: POSTPONE WORD FIND ( xt flag )
+  OVER IF            ( xt=nonzero )
+  IF , ELSE [COMPILE] LITERAL ['] , , THEN
+  ELSE ERROR         ( xt=0 )
+  THEN
+; IMMEDIATE
