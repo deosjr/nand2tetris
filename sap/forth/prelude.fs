@@ -99,3 +99,26 @@
   ELSE ERROR         ( xt=0 )
   THEN
 ; IMMEDIATE
+
+: INTERPRET BEGIN
+  WORD
+  DUP @ 0 = IF DROP BYE THEN ( length word = 0 -> EOF ) 
+  DUP FIND                   ( waddr xt flag )
+  OVER IF                    ( word=found )
+    >R SWAP DROP R>          ( clean up waddr )
+    STATE @ 0 = IF
+      DROP EXECUTE
+    ELSE
+      IF EXECUTE ELSE , THEN
+    THEN
+  ELSE
+    DROP DROP NUMBER        ( n flag )
+    IF
+      STATE @ IF            ( STATE=1 )
+        POSTPONE LITERAL    ( else leave n on stack )
+      THEN
+    ELSE
+      ERROR
+    THEN
+  THEN 
+  AGAIN ;
