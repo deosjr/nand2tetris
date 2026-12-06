@@ -749,13 +749,24 @@ DPVAR:
 DP:
         0x{DICT_END}            ; first free cell after dictionary
 
+TQUITVAR:
+        0x{DPVAR}
+        0x5
+        0x2751  ; 'Q
+        0x5549  ; UI
+        0x5400  ; T
+        JMP {DOVAR}
+        0x0
+TQUIT:
+        0x0
+
 ; ===========================
 ; Hand-crafted compiled words
 ; ===========================
 
 ; : FIVE 5 ;
 FIVE:
-        0x{DPVAR}
+        0x{TQUITVAR}
         0x4
         0x4649  ; FI
         0x5645  ; VE
@@ -875,6 +886,10 @@ EXEC_EXIT:
 OUTER:
         LDX 7,{:RSP_INIT}       ; X7 = return stack base (RSP)
         LDX 8,{:SP_INIT}        ; X8 = data stack base (DSP)
+        LDA {TQUIT}
+        JAZ {I_LOOP}
+        XCH 0
+        JMP {I_EXECUTE}         ; 'QUIT loads an interpreter word
 
 I_LOOP:
         JMS {WORD}              ; tokenise next word into WORDBUF

@@ -122,3 +122,6 @@
     THEN
   THEN 
   AGAIN ;
+
+\ install the INTERPRET word as the interpreter loop
+: QUIT ['] INTERPRET 'QUIT ! ABORT ;
