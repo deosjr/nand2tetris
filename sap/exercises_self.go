@@ -597,21 +597,36 @@ Inside a definition use  ['] name >BODY !  instead.`,
 and act on what they say. With those routines in the dictionary, the
 loop itself can become a Forth definition. That is the next exercise.
 
-    WORD    ( -- addr )     read the next token into the word buffer and
-                            push the buffer's address. The length is in
-                            its first cell: 0 means the input has ended.
-    FIND    ( -- xt flag )  look up the token in the buffer. xt is 0 for
-                            a miss. flag is non-zero for an immediate word.
-    NUMBER  ( -- n flag )   read the token in the buffer as a number.
-                            flag is non-zero if it was one.
-    BYE     ( -- )          end the session: go to I_DONE.
-    ERROR   ( -- )          reject the current token: go to I_ERROR.
+    WORD    ( -- addr )          read the next token into the word buffer
+                                 and push the buffer's address. The length
+                                 is in its first cell: 0 means the input
+                                 has ended.
+    FIND    ( addr -- xt flag )  look up the token at addr. xt is 0 for a
+                                 miss. flag is non-zero for an immediate
+                                 word.
+    NUMBER  ( addr -- n flag )   read the token at addr as a number. flag
+                                 is non-zero if it was one.
+    BYE     ( -- )               end the session: go to I_DONE.
+    ERROR   ( -- )               reject the current token: go to I_ERROR.
 
-FIND and NUMBER take no argument. They work on the buffer WORD filled,
-as they do inside the kernel.`,
+A token is what WORD leaves: a length cell, then the name packed two
+characters to a cell. FIND and NUMBER take the address of one, so
+WORD FIND looks up the next word of the input. They work on any token,
+not only the one in the word buffer.
+
+Standard Forth has the same shape: WORD returns the address of a
+counted string and FIND consumes one. Its FIND reports a miss by
+handing the address back with a 0, and its flag is 1 or -1. Here a miss
+is an xt of 0, which is easier to test.`,
 		Hints: `Five small primitives. The first three call the routine with JMS and
-push its results: the cell WB_INIT already holds the buffer's address,
-and CFAOUT, IMMOUT, NUMVAL and NUMOK hold the rest.
+push its results: the cell WB_INIT holds the buffer's address, and
+CFAOUT, IMMOUT, NUMVAL and NUMOK hold the rest.
+Your FIND and NUMBER routines find their input through WB_INIT. To
+make them work on the address from the stack, they need to get it some
+other way. Two ways: store the address in WB_INIT for the length of the
+call and put the buffer's address back afterwards, or give each routine
+a second entry point behind its first LDX, for a caller that has set
+the register itself. FIND loads the address twice.
 BYE and ERROR are a single JMP each.
 The header labels need names of their own, since WORD, FIND and NUMBER
 are taken by the routines.
@@ -619,25 +634,45 @@ At the keyboard these words are awkward, because the assembly loop
 uses the same buffer: by the time FIND runs, the loop has read the
 token "FIND" into it. Inside one definition they work together, which
 is how the cases below use them.`,
-		Diagram: `   : T WORD DROP FIND ;        T DUP
-                                  |
-       T runs: WORD reads "DUP" into the buffer, FIND looks it up
+		Diagram: `   : T WORD FIND ;        T DUP
+                             |
+       T runs: WORD reads "DUP" into the buffer and pushes its address
+               FIND looks up the token at that address
 
-   stack [ xt of DUP, 0 ]`,
+   the buffer:  [ 3 ][ DU ][ P  ]        stack [ xt of DUP, 0 ]`,
 		Cases: []exerciseCase{
 			{Input: ": T WORD @ ; T HELLO", WantStack: []uint16{5}},
 			{Input: ": T WORD @ ; T", WantStack: []uint16{0}},
 			{Input: ": T WORD 1 + @ ; T AB", WantStack: []uint16{0x4142}},
-			{Input: ": T WORD DROP FIND ; T DUP", Check: wordAndFlag("DUP", false)},
-			{Input: ": T WORD DROP FIND ; T IF", Check: wordAndFlag("IF", true)},
-			{Input: ": T WORD DROP FIND ; T NOSUCH", WantStack: []uint16{0, 0}},
-			{Input: ": T WORD DROP NUMBER ; T 123", Check: stackCheck(func(s *Scenario, m *bootedMachine, st []uint16) error {
+			{Input: ": T WORD FIND ; T DUP", Check: wordAndFlag("DUP", false)},
+			{Input: ": T WORD FIND ; T IF", Check: wordAndFlag("IF", true)},
+			{Input: ": T WORD FIND ; T NOSUCH", WantStack: []uint16{0, 0}},
+			// a token built by hand, away from the word buffer: 3, "DU", "P"
+			{Input: "HERE 3 , 17493 , 20480 , FIND", Check: wordAndFlag("DUP", false)},
+			{Input: "HERE 3 , 17493 , 20480 , FIND DROP ' DUP = ' SWAP", Check: stackCheck(func(s *Scenario, m *bootedMachine, st []uint16) error {
+				cfa, err := codeOf(s, m, "SWAP")
+				if err != nil {
+					return err
+				}
+				if len(st) != 2 || st[0] != 65535 || st[1] != cfa {
+					return fmt.Errorf("stack %v, want a true flag and the code address of SWAP: after FIND on another address, the word buffer has to work as before", st)
+				}
+				return nil
+			})},
+			{Input: ": T WORD NUMBER ; T 123", Check: stackCheck(func(s *Scenario, m *bootedMachine, st []uint16) error {
 				if len(st) != 2 || st[0] != 123 || st[1] == 0 {
 					return fmt.Errorf("stack %v, want 123 and a true flag", st)
 				}
 				return nil
 			})},
-			{Input: ": T WORD DROP NUMBER SWAP DROP ; T 12X", WantStack: []uint16{0}},
+			{Input: ": T WORD NUMBER SWAP DROP ; T 12X", WantStack: []uint16{0}},
+			// the token "42" built by hand: 2, "42"
+			{Input: "HERE 2 , 13362 , NUMBER", Check: stackCheck(func(s *Scenario, m *bootedMachine, st []uint16) error {
+				if len(st) != 2 || st[0] != 42 || st[1] == 0 {
+					return fmt.Errorf("stack %v, want 42 and a true flag", st)
+				}
+				return nil
+			})},
 			{Input: "1 BYE 2", WantStack: []uint16{1}},
 			{Input: "1 ERROR 2\n3", WantStack: []uint16{3}, WantErr: 1},
 		},
@@ -675,7 +710,7 @@ Three moments once more, for an ordinary X:
   2. W runs          :  the three cells comma X into some word T
   3. T runs          :  X runs`,
 		Hints: `One definition in the prelude, IMMEDIATE.
-WORD DROP FIND leaves ( xt flag ), as in the previous exercise.
+WORD FIND leaves ( xt flag ), as in the previous exercise.
 An xt of 0 is a miss: ERROR rejects the token, and the abort tidies up.
 OVER tests the xt without losing either value.
 For row two, LITERAL already lays down LIT and a value. It is
@@ -741,6 +776,10 @@ through your definition.`,
 The frame is BEGIN ... AGAIN, with BYE as the way out.
 Write the stack next to each line. After FIND it is ( xt flag ), and
 OVER tests the xt without losing either.
+The token's address is needed up to three times: for the length, for
+FIND, and for NUMBER after a miss. Keep a copy while you need one, and
+drop it on every path where you do not, BYE included: the session ends
+with whatever is on the stack.
 [COMPILE] LITERAL reuses LITERAL for the number in compile state.
 A word that INTERPRET executes runs on top of it: INTERPRET's own
 return address stays on the return stack the whole time.

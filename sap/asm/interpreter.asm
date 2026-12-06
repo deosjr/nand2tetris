@@ -645,12 +645,81 @@ KEY_CFA:
         INX 8
         BRB
 
-; ===========================
+; ============================
+; Outer loop routines as words
+; ============================
+
+WORD_ENTRY:
+        0x{KEY}
+        0x4
+        0x574F  ; WO
+        0x5244  ; RD
+WORD_CFA:
+        JMS {WORD}
+        LDA {WB_INIT}
+        STN 8
+        INX 8
+        BRB
+
+FIND_ENTRY:
+        0x{WORD_ENTRY}
+        0x4
+        0x4649  ; FI
+        0x4E44  ; ND
+FIND_CFA:
+        DEX 8
+        LDN 8
+        XCH 4
+        LDA {LATEST}
+        JMS {F_LOOP}
+        LDA {CFAOUT}
+        STN 8
+        INX 8
+        LDA {IMMOUT}
+        STN 8
+        INX 8
+        BRB
+
+NUMBER_ENTRY:
+        0x{FIND_ENTRY}
+        0x6
+        0x4E55  ; NU
+        0x4D42  ; MB
+        0x4552  ; ER
+NUMBER_CFA:
+        DEX 8
+        LDN 8
+        XCH 0
+        JMS {N_ENTRY}
+        LDA {NUMVAL}
+        STN 8
+        INX 8
+        LDA {NUMOK}
+        STN 8
+        INX 8
+        BRB
+
+BYE:
+        0x{NUMBER_ENTRY}
+        0x3
+        0x4259  ; BY
+        0x4500  ; E
+        JMP {I_DONE}
+
+ERROR:
+        0x{BYE}
+        0x5
+        0x4552  ; ER
+        0x524F  ; RO
+        0x5200  ; R
+        JMP {I_ERROR}
+
+; ============================
 ; Hand-crafted vars available as words
-; ===========================
+; ============================
 
 STATEVAR:
-        0x{KEY}
+        0x{ERROR}
         0x5
         0x5354  ; ST
         0x4154  ; AT
@@ -943,7 +1012,7 @@ W_END:
 
 FIND:
         LDX 4,{:WB_INIT}        ; X4 = WORDBUF address (needle length at *X4)
-        LDA {LATEST}              ; A = address of newest entry in dict
+        LDA {LATEST}            ; A = address of newest entry in dict
 
 F_LOOP:
         STM
@@ -965,7 +1034,12 @@ F_FOLLOW:
         JMP {F_LOOP}
 
 F_MATCH:
-        LDX 6,{:WB_INIT}        ; X6 = WORDBUF address (needle)
+        XCH 4
+        STM
+FM_SCRATCH:
+        0x0
+        XCH 4
+        LDX 6,{:FM_SCRATCH}
         LDN 6                   ; A = needle length
         ADM
         0x1
@@ -1011,6 +1085,7 @@ F_FAIL:
 
 NUMBER:
         LDX 0,{:WB_INIT}        ; X0 = WORDBUF pointer
+N_ENTRY:
         CLA
         XCH 1                   ; X1 = high/low read mode (0=high, -1=low)
         CLA
