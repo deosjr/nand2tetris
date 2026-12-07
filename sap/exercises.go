@@ -163,12 +163,22 @@ func safeTick(m *bootedMachine) (err error) {
 
 // runToHalt clocks m until it halts and reads off the result.
 func runToHalt(s *Scenario, m *bootedMachine, sentinel uint16) (stack []uint16, errFlag uint16, _ *bootedMachine, err error) {
+	return runToHaltWatching(s, m, sentinel, nil)
+}
+
+// runToHaltWatching is runToHalt with a function that is called after
+// every clock tick, for a caller that wants to see when something happens
+// and not only how the run ends.
+func runToHaltWatching(s *Scenario, m *bootedMachine, sentinel uint16, watch func()) (stack []uint16, errFlag uint16, _ *bootedMachine, err error) {
 	for ticks := 0; !m.cpu.Halted(); ticks++ {
 		if ticks > exerciseTickCap {
 			return nil, sentinel, m, fmt.Errorf("no HLT after %d ticks: infinite loop, or a word never returns", exerciseTickCap)
 		}
 		if err := safeTick(m); err != nil {
 			return nil, sentinel, m, err
+		}
+		if watch != nil {
+			watch()
 		}
 	}
 	mem := &m.cpu.RAM.mem

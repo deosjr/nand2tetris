@@ -133,13 +133,24 @@ func TestSysvarsFollowLabels(t *testing.T) {
 	}
 
 	// Every exercise that passes on the real kernel passes on the moved one.
+	// When the source defines every variable itself, nothing was moved and
+	// the two kernels are the same: TestExercises covers that already.
+	if len(move) == 0 {
+		t.Log("the source defines every system variable as a label: nothing to move")
+	}
 	for _, ex := range exercises {
-		if !ex.started(base) {
+		if len(move) == 0 || !ex.started(base) {
 			continue
 		}
-		before := ex.evaluate(base)
+		var before []exerciseResult // only worked out when a case fails
 		for i, r := range ex.evaluate(s) {
-			if before[i].Pass && !r.Pass {
+			if r.Pass {
+				continue
+			}
+			if before == nil {
+				before = ex.evaluate(base)
+			}
+			if before[i].Pass {
 				t.Errorf("%s case %q passes normally but fails with moved variables: %s", ex.Key, ex.Cases[i].Input, r.Message)
 			}
 		}

@@ -149,16 +149,24 @@ func (s *Scenario) checkPrelude() string {
 		}
 		return "", m
 	}
-	whole, m := run(len(lines), true)
+	whole, m, at := s.runWholePrelude()
 	if whole == "" {
 		s.warmImage = new([4096]uint16)
 		*s.warmImage = m.cpu.RAM.mem
 		s.warmOut = append([]uint16{}, m.output.tape...)
 		return ""
 	}
-	for n := 1; n <= len(lines); n++ {
-		if p, _ := run(n, false); p != "" {
-			return fmt.Sprintf("%s line %d (%s): %s", s.Prelude.Path, lines[n-1].Line, lines[n-1].Text, p)
+	if at >= 0 {
+		return fmt.Sprintf("%s line %d (%s): %s", s.Prelude.Path, lines[at].Line, lines[at].Text, whole)
+	}
+	// The run did not show where it went wrong. Feed the file one line
+	// more at a time until the trouble appears. This is slow, and only
+	// happens for a kernel without an ERRORS cell.
+	if whole != openDefinition && !strings.Contains(whole, "on the stack") {
+		for n := 1; n <= len(lines); n++ {
+			if p, _ := run(n, false); p != "" {
+				return fmt.Sprintf("%s line %d (%s): %s", s.Prelude.Path, lines[n-1].Line, lines[n-1].Text, p)
+			}
 		}
 	}
 	if whole == openDefinition {
@@ -176,6 +184,78 @@ func (s *Scenario) checkPrelude() string {
 			s.Prelude.Path, lines[n-1].Line, lines[n-1].Text, whole)
 	}
 	return fmt.Sprintf("%s: %s", s.Prelude.Path, whole)
+}
+
+// runWholePrelude loads the whole prelude once and judges it as checkPrelude
+// needs: "" for a clean load, otherwise what is wrong. While the machine
+// runs, it watches for the first sign of trouble and notes how far the
+// input tape had been read at that moment. at is the index of the line
+// that position falls in, or -1 when the run gave no such moment: a value
+// left on the stack or an open definition only show at the very end.
+//
+// The signs: the kernel's error counter leaves 0, the data stack pointer
+// drops below its base, or the run ends without a clean halt, which is a
+// hang or a jump into data. One run is enough for all of them, where
+// feeding the file line by line would take one run per line.
+func (s *Scenario) runWholePrelude() (problem string, m *bootedMachine, at int) {
+	const sentinel = uint16(0xDEAD)
+	local := *s
+	local.Input = ""
+	local.Program[s.Forth.ErrFlag] = sentinel
+	m = local.Boot()
+
+	first := -1 // tape position at the first sign of trouble
+	errors, counted := s.Labels["ERRORS"]
+	spSet := false
+	watch := func() {
+		if first >= 0 {
+			return
+		}
+		if counted && m.cpu.RAM.mem[errors] != 0 {
+			first = m.tokens.head
+			return
+		}
+		sp := m.cpu.X[s.Forth.SPReg].Out()
+		switch {
+		case sp >= s.Forth.DSBase:
+			spSet = true
+		case spSet:
+			first = m.tokens.head
+		}
+	}
+	stack, errFlag, _, err := runToHaltWatching(s, m, sentinel, watch)
+	lineAt := func(pos int) int {
+		if pos < 0 {
+			return -1
+		}
+		// The tape reader runs one character ahead of the machine: it
+		// hands the port its next value as soon as the last one is taken.
+		// So of pos characters handed over, the machine has read pos-1,
+		// and the last of those is at index pos-2. Every line is its text
+		// and a newline.
+		end := 0
+		for i, l := range s.Prelude.Lines {
+			end += len(l.Text) + 1
+			if pos-2 < end {
+				return i
+			}
+		}
+		return len(s.Prelude.Lines) - 1
+	}
+	switch {
+	case err != nil:
+		if first < 0 {
+			first = m.tokens.head
+		}
+		return err.Error(), m, lineAt(first)
+	case errFlag != 0:
+		return fmt.Sprintf("ERRFLAG %d: a token is neither a known word nor a number", errFlag), m, lineAt(first)
+	case len(stack) != 0:
+		return fmt.Sprintf("it leaves %v on the stack", stack), m, -1
+	case s.compiling(m):
+		return openDefinition, m, -1
+	}
+	return "", m, -1
 }
 
 const openDefinition = "it ends inside a definition: a ; is missing"

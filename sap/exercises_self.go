@@ -1033,9 +1033,10 @@ to NEXT.`,
 		Hints: `One line in the prelude. CODE only has to make the header: for a
 primitive, the code field is the code.
 There is nothing to switch off at the end, because the assembler words
-are ordinary words that run when interpreted. Standard Forth ends such
-a definition with END-CODE. Define it as a word that does nothing if
-you like the look of it.`,
+are ordinary words that run when interpreted. Most Forths end such a
+definition with END-CODE, which puts back what their CODE changed:
+the search order, the hiding of the new word. Yours changes nothing.
+Define END-CODE as a word that does nothing if you like the look of it.`,
 		Diagram: `   CODE NIP   8 DEX,  8 LDN,  8 DEX,  8 STN,  8 INX,  BRB,
 
    [ LINK ][ 3 ][ NI ][ P  ][ DEX 8 ][ LDN 8 ][ DEX 8 ][ STN 8 ][ INX 8 ][ BRB ]

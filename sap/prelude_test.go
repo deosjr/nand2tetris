@@ -272,3 +272,25 @@ func TestExerciseWordsMayLiveInThePrelude(t *testing.T) {
 		t.Error("not started although the prelude defines the word")
 	}
 }
+
+// The line at fault is found in the one run that loads the prelude, also
+// when the trouble is a hang or a stack underflow, where there is no
+// error count to go by.
+func TestPreludeProblemLineFromOneRun(t *testing.T) {
+	// BEGIN and UNTIL as in the real prelude, so the cases start at line 3.
+	const head = ": BEGIN HERE ; IMMEDIATE\n: UNTIL ['] 0BRANCH , , ; IMMEDIATE\n"
+	cases := []struct{ name, text, want string }{
+		{"hang", ": SQ DUP * ;\n: SPIN BEGIN 0 UNTIL ;\nSPIN\n: QUAD SQ SQ ;\n", "line 5 (SPIN)"},
+		{"underflow", ": SQ DUP * ;\nDROP\n: QUAD SQ SQ ;\n", "line 4 (DROP)"},
+		{"unknown word, last on its line", ": SQ DUP * ;\n5 NOSUCHWORD\n: QUAD SQ SQ ;\n", "line 4 (5 NOSUCHWORD)"},
+		{"the first of two errors is the one named", "FIRSTBAD\n: SQ DUP * ;\nSECONDBAD\n", "line 3 (FIRSTBAD)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := preludeScenario(t, head+tc.text, "").preludeProblem()
+			if !strings.Contains(p, tc.want) {
+				t.Errorf("problem %q, want it to mention %q", p, tc.want)
+			}
+		})
+	}
+}
