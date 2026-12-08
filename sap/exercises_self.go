@@ -870,6 +870,10 @@ same: add the operand, comma the cell. This is the job CREATE DOES>
 was invented for.`,
 		Hints: `One defining word and nine one-line uses of it, in the prelude. The
 name MRI, memory reference instruction, is only a suggestion.
+From here on the words are tools more than language. They may live in
+a file of their own, forth/assembler.fs, which is read straight after
+the prelude. A program that needs no assembler then has that memory
+to itself.
 The opcode has to be shifted up by 12 bits, which is times 4096. Your
 * loops as many times as its top operand, so keep the small number on
 top: 4096 SWAP *. Do it once, at defining time, and store the result.

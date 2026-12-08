@@ -186,7 +186,7 @@ func (d *debugger) cmdPrelude() {
 	// The tape reader runs one character ahead of the machine, so once the
 	// last prelude character has been consumed its head is past the prelude.
 	d.stop = d.runUntil(func() bool {
-		return d.pc() == loop && d.m.tokens.head > d.m.preludeLen
+		return d.pc() == loop && d.m.tokens.position() > d.m.preludeLen
 	}, stepCapTicks)
 }
 

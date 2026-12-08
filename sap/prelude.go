@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -17,10 +18,31 @@ import (
 // the program runs in. A missing file means there is no prelude.
 var forthPreludePath = "forth/prelude.fs"
 
+// forthAssemblerPath is a second file that is read straight after the
+// prelude, for the exercises, the debugger and a two-pass run: the
+// assembler and the target words, for a prelude that keeps the language
+// itself apart from those tools. A missing file means the prelude holds
+// everything. A plain run of a source file does not load it, so that the
+// program has the memory to itself.
+var forthAssemblerPath = "forth/assembler.fs"
+
+// A list of prelude files is written the way the system writes a list of
+// paths: with a colon between them, on anything but Windows.
+const pathListSep = string(os.PathListSeparator)
+
+// forthToolsPath is the prelude followed by the assembler, as one list.
+func forthToolsPath() string {
+	if forthPreludePath == "" || forthAssemblerPath == "" {
+		return forthPreludePath
+	}
+	return forthPreludePath + pathListSep + forthAssemblerPath
+}
+
 // preludeLine is one source line that reaches the machine.
 type preludeLine struct {
 	Line int    // 1-based line number in the file
 	Text string // the line, trailing whitespace removed
+	File string // which file, when an input is put together from several; else empty
 }
 
 // prelude is a loaded prelude file.
@@ -36,6 +58,50 @@ type prelude struct {
 // unchanged, one line per line, so that line-based error recovery in the
 // kernel sees the same lines as the file has.
 func readPrelude(path string) (*prelude, error) {
+	if !strings.Contains(path, pathListSep) {
+		return readPreludeFile(path)
+	}
+	// A list of files, read in order as one prelude. Every line remembers
+	// its file, so that a problem can be placed.
+	all := &prelude{Path: path}
+	for _, one := range filepath.SplitList(path) {
+		p, err := readPreludeFile(one)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range p.Lines {
+			l.File = one
+			all.Lines = append(all.Lines, l)
+		}
+	}
+	all.Text = preludeText(all.Lines)
+	return all, nil
+}
+
+// name is the prelude's file, or files, for a message.
+func (p *prelude) name() string {
+	var files []string
+	for _, l := range p.Lines {
+		if l.File != "" && (len(files) == 0 || files[len(files)-1] != l.File) {
+			files = append(files, l.File)
+		}
+	}
+	if len(files) == 0 {
+		return strings.ReplaceAll(p.Path, pathListSep, " + ")
+	}
+	return strings.Join(files, " + ")
+}
+
+// where names the file and line a prelude line came from.
+func (p *prelude) where(l preludeLine) string {
+	file := l.File
+	if file == "" {
+		file = p.Path
+	}
+	return fmt.Sprintf("%s line %d (%s)", file, l.Line, l.Text)
+}
+
+func readPreludeFile(path string) (*prelude, error) {
 	p := &prelude{Path: path}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -157,7 +223,7 @@ func (s *Scenario) checkPrelude() string {
 		return ""
 	}
 	if at >= 0 {
-		return fmt.Sprintf("%s line %d (%s): %s", s.Prelude.Path, lines[at].Line, lines[at].Text, whole)
+		return fmt.Sprintf("%s: %s", s.Prelude.where(lines[at]), whole)
 	}
 	// The run did not show where it went wrong. Feed the file one line
 	// more at a time until the trouble appears. This is slow, and only
@@ -165,7 +231,7 @@ func (s *Scenario) checkPrelude() string {
 	if whole != openDefinition && !strings.Contains(whole, "on the stack") {
 		for n := 1; n <= len(lines); n++ {
 			if p, _ := run(n, false); p != "" {
-				return fmt.Sprintf("%s line %d (%s): %s", s.Prelude.Path, lines[n-1].Line, lines[n-1].Text, p)
+				return fmt.Sprintf("%s: %s", s.Prelude.where(lines[n-1]), p)
 			}
 		}
 	}
@@ -180,10 +246,10 @@ func (s *Scenario) checkPrelude() string {
 			}
 			n--
 		}
-		return fmt.Sprintf("%s line %d (%s): %s, or an immediate word in it read the ; as its own input",
-			s.Prelude.Path, lines[n-1].Line, lines[n-1].Text, whole)
+		return fmt.Sprintf("%s: %s, or an immediate word in it read the ; as its own input",
+			s.Prelude.where(lines[n-1]), whole)
 	}
-	return fmt.Sprintf("%s: %s", s.Prelude.Path, whole)
+	return fmt.Sprintf("%s: %s", s.Prelude.name(), whole)
 }
 
 // runWholePrelude loads the whole prelude once and judges it as checkPrelude
@@ -212,7 +278,7 @@ func (s *Scenario) runWholePrelude() (problem string, m *bootedMachine, at int) 
 			return
 		}
 		if counted && m.cpu.RAM.mem[errors] != 0 {
-			first = m.tokens.head
+			first = m.tokens.position()
 			return
 		}
 		sp := m.cpu.X[s.Forth.SPReg].Out()
@@ -220,7 +286,7 @@ func (s *Scenario) runWholePrelude() (problem string, m *bootedMachine, at int) 
 		case sp >= s.Forth.DSBase:
 			spSet = true
 		case spSet:
-			first = m.tokens.head
+			first = m.tokens.position()
 		}
 	}
 	stack, errFlag, _, err := runToHaltWatching(s, m, sentinel, watch)
@@ -245,7 +311,7 @@ func (s *Scenario) runWholePrelude() (problem string, m *bootedMachine, at int) 
 	switch {
 	case err != nil:
 		if first < 0 {
-			first = m.tokens.head
+			first = m.tokens.position()
 		}
 		return err.Error(), m, lineAt(first)
 	case errFlag != 0:

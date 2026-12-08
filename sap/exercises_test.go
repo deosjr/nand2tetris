@@ -20,7 +20,7 @@ func TestExercises(t *testing.T) {
 	}
 	t.Logf("kernel: %d words, dictionary: %s", s.codeSize, dictionaryNames(s))
 	if n := len(s.Prelude.Lines); n > 0 {
-		t.Logf("prelude: %d lines from %s", n, s.Prelude.Path)
+		t.Logf("prelude: %d lines from %s", n, s.Prelude.name())
 		if p := s.preludeProblem(); p != "" {
 			t.Errorf("the prelude does not load, so every exercise below fails: %s", p)
 		}
@@ -78,7 +78,7 @@ func needs(ex exercise) string {
 		parts = append(parts, "labels "+strings.Join(ex.Labels, " "))
 	}
 	if len(ex.Prelude) > 0 {
-		parts = append(parts, "definitions in "+forthPreludePath+" of "+strings.Join(ex.Prelude, " "))
+		parts = append(parts, "definitions in "+strings.ReplaceAll(forthToolsPath(), pathListSep, " or ")+" of "+strings.Join(ex.Prelude, " "))
 	}
 	if ex.Kernel {
 		parts = append(parts, "the file "+forthKernelPath)

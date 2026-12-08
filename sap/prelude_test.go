@@ -294,3 +294,47 @@ func TestPreludeProblemLineFromOneRun(t *testing.T) {
 		})
 	}
 }
+
+// The prelude may be a list of files: the language first, then tools such
+// as the assembler. A file that is not there counts as empty.
+func TestPreludeFromSeveralFiles(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "prelude.fs"), filepath.Join(dir, "assembler.fs")
+	if err := os.WriteFile(first, []byte("\\ the language\n: TWO 2 ;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := readPrelude(first + pathListSep + second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Text != ": TWO 2 ;\n" {
+		t.Errorf("with the second file missing: text %q", p.Text)
+	}
+
+	if err := os.WriteFile(second, []byte("\n: FOUR TWO TWO + ;\nNOSUCH\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newForthScenarioWith("asm/interpreter.asm", first+pathListSep+second, "FOUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Prelude.defines("TWO") || !s.Prelude.defines("FOUR") {
+		t.Error("definitions from both files should count")
+	}
+	problem := s.preludeProblem()
+	if want := second + " line 3 (NOSUCH)"; !strings.HasPrefix(problem, want) {
+		t.Errorf("problem %q, want it to start with %q", problem, want)
+	}
+
+	if err := os.WriteFile(second, []byte("\n: FOUR TWO TWO + ;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err = newForthScenarioWith("asm/interpreter.asm", first+pathListSep+second, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stack, _, _, err := runCase(s, "FOUR"); err != nil || len(stack) != 1 || stack[0] != 4 {
+		t.Errorf("FOUR gives %v, %v; want [4]", stack, err)
+	}
+}

@@ -11,14 +11,14 @@ type SAP3 struct {
 	X   [10]*BuiltinCounter16
 	I   *BuiltinRegister16
 	O   *BuiltinRegister16
-	P   [16]*BuiltinRegister16
+	// I/O ports: 0 to 7 are inputs, 8 to 15 are outputs. Each is a plain
+	// register until a device is attached in its place.
+	P        [16]Port
+	attached [16]bool
 	// CONtrol unit
 	Ring *RingCounter6
 	Halt bool
 	// ALU
-	// I/O devices and mapping
-	inputDevices  [8]InputDevice
-	outputDevices [8]OutputDevice
 }
 
 func NewSAP3() *SAP3 {
@@ -26,9 +26,9 @@ func NewSAP3() *SAP3 {
 	for i := range xRegisters {
 		xRegisters[i] = NewBuiltinCounter16()
 	}
-	pRegisters := [16]*BuiltinRegister16{}
+	pRegisters := [16]Port{}
 	for i := range pRegisters {
-		pRegisters[i] = NewBuiltinRegister16()
+		pRegisters[i] = latchPort{NewBuiltinRegister16()}
 	}
 	return &SAP3{
 		S:    NewBuiltinStack4x12(),
@@ -54,26 +54,26 @@ func (c *SAP3) Halted() bool {
 	return c.Halt
 }
 
-func (c *SAP3) RegisterInputDevice(d InputDevice, i int) {
-	if i > 7 {
+// RegisterInputDevice puts a device in the place of input port i.
+func (c *SAP3) RegisterInputDevice(d Port, i int) {
+	if i < 0 || i > 7 {
 		panic("input index out of bounds")
 	}
-	if c.inputDevices[i] != nil {
+	if c.attached[i] {
 		panic("input index already registered")
 	}
-	c.inputDevices[i] = d
-	// kickstart the tape
-	d.OnPortRead(c.P[i])
+	c.P[i], c.attached[i] = d, true
 }
 
-func (c *SAP3) RegisterOutputDevice(d OutputDevice, i int) {
+// RegisterOutputDevice puts a device in the place of output port i.
+func (c *SAP3) RegisterOutputDevice(d Port, i int) {
 	if i < 8 || i > 15 {
 		panic("output index out of bounds")
 	}
-	if c.outputDevices[i-8] != nil {
+	if c.attached[i] {
 		panic("output index already registered")
 	}
-	c.outputDevices[i-8] = d
+	c.P[i], c.attached[i] = d, true
 }
 
 // Table 11-1. Microroutines
@@ -176,8 +176,16 @@ func (c *SAP3) ClockTick() {
 		// first 4 bits of remaining 12 taken by opr select bits
 		s = (outIR & 0xF0) >> 4
 	}
-	// will default to x[0] for other instructions, but ignored by eX=false
-	xOut := c.X[s].Out()
+	// will default to x[0] for other instructions, but ignored by eX=false.
+	// For INP and OUT s names a port, and ports run past the last X register.
+	// For every other instruction a register that does not exist stays an
+	// error: the index below panics, and the run reports an invalid
+	// instruction.
+	// In reality this would just read garbage for invalid instructions
+	var xOut uint16
+	if instr != INP && instr != OUT {
+		xOut = c.X[s].Out()
+	}
 
 	// Figure 10-14. SAP-3 architecture
 	alu := SAP3Alu(toBit16(c.A.Out()), toBit16(c.B.Out()), bit(con.s3), bit(con.s2), bit(con.s1), bit(con.s0))
@@ -204,13 +212,15 @@ func (c *SAP3) ClockTick() {
 
 	wLSB := w & 0xFFF
 
-	// 16-bit I/O bus
+	// 16-bit I/O bus. The input port being read drives it, and is told
+	// that it is being read; what it does about that, it does on the tick.
 	var ioBus uint16
-	if con.eport && s < 8 {
-		ioBus |= lowMux(con.eport, c.P[s].Out())
-		if c.inputDevices[s] != nil {
-			c.inputDevices[s].OnPortRead(c.P[s])
-		}
+	reading := con.eport && s < 8
+	if reading {
+		ioBus |= c.P[s].Out()
+	}
+	for i, p := range c.P[:8] {
+		p.SendRead(reading && i == int(s))
 	}
 	ioBus |= lowMux(con.eo, c.O.Out())
 
@@ -279,7 +289,7 @@ func (c *SAP3) ClockTick() {
 		x.SendDecr(con.dx)
 	}
 
-	// port registers
+	// output ports
 	for i, p := range c.P[8:] {
 		p.SendIn(ioBus)
 		p.SendLoad(con.lport && i+8 == int(s))
@@ -301,12 +311,6 @@ func (c *SAP3) ClockTick() {
 		p.ClockTick()
 	}
 	c.Ring.ClockTick()
-
-	if con.lport && s >= 8 {
-		if device := c.outputDevices[s-8]; device != nil {
-			device.OnPortWrite(c.P[s])
-		}
-	}
 }
 
 func (c *SAP3) LoadProgram(program [4096]uint16) {

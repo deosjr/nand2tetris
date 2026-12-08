@@ -277,9 +277,10 @@ var (
 )
 
 // newForthScenario assembles the Forth kernel from asmPath and pairs it
-// with the given token input and the prelude at forthPreludePath.
+// with the given token input and the prelude at forthPreludePath, followed
+// by the assembler at forthAssemblerPath if there is such a file.
 func newForthScenario(asmPath, input string) (*Scenario, error) {
-	return newForthScenarioWith(asmPath, forthPreludePath, input)
+	return newForthScenarioWith(asmPath, forthToolsPath(), input)
 }
 
 // newForthScenarioWith is newForthScenario with an explicit prelude file.

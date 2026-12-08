@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 )
 
 var debug = true
@@ -12,11 +13,48 @@ var debug = true
 func main() {
 	web := flag.String("web", "", "serve the HTMX debugger on this address, e.g. localhost:8080")
 	asmPath := flag.String("asm", "asm/interpreter.asm", "Forth kernel source for the debugger")
-	input := flag.String("input", "3 5 + DOUBLE", "Forth token input for the debugger")
+	input := flag.String("input", "3 5 + DOUBLE", "Forth token input, read before any files named after the flags; with -web it goes to the debugger, without it is run directly")
 	printPath := flag.String("print", "", "write a printable HTML listing of the kernel to this file and exit")
 	flag.StringVar(&forthPreludePath, "prelude", forthPreludePath, "Forth source the machine reads before the input; a missing file means none")
+	flag.StringVar(&forthAssemblerPath, "assembler", forthAssemblerPath, "Forth source read straight after the prelude for the exercises, the debugger and -assemble, but not for a plain run; a missing file means none")
 	flag.StringVar(&forthKernelPath, "kernel", forthKernelPath, "the kernel written in Forth, for the self-compilation exercises; a missing file means none")
+	runPath := flag.String("run", "", "run this Forth source file on the machine, after the prelude, and show the output and the stack; more files may follow the flags")
+	assemblePath := flag.String("assemble", "", "feed this Forth source file through the machine twice, as TARGET PASS1 file PASS2 file HOST, and show the image it writes; more files may follow the flags")
 	flag.Parse()
+
+	// Anything after the flags is a list of Forth source files. They are
+	// read in order, after the -input text if that was given.
+	inputGiven := false
+	flag.Visit(func(f *flag.Flag) { inputGiven = inputGiven || f.Name == "input" })
+	files := flag.Args()
+	twoPass := *assemblePath != ""
+	switch {
+	case *runPath != "" && twoPass:
+		log.Fatal("-run and -assemble do not go together: name the other files after the flags")
+	case twoPass:
+		files = append([]string{*assemblePath}, files...)
+	case *runPath != "":
+		files = append([]string{*runPath}, files...)
+	}
+	debugInput := parseInput(*input)
+	if (inputGiven || len(files) > 0) && *printPath == "" {
+		src, err := gatherSource(parseInput(*input), inputGiven, files)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if *web != "" {
+			if len(files) > 0 {
+				debugInput = strings.TrimRight(src.Text, "\n")
+			}
+		} else {
+			runProgress = os.Stderr
+			if err := runForthSource(os.Stdout, *asmPath, src, twoPass); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
 
 	if *printPath != "" {
 		scenario, err := newForthScenario(*asmPath, "")
@@ -38,7 +76,7 @@ func main() {
 	}
 
 	if *web != "" {
-		scenario, err := newForthScenario(*asmPath, parseInput(*input))
+		scenario, err := newForthScenario(*asmPath, debugInput)
 		if err != nil {
 			log.Fatal(err)
 		}

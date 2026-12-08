@@ -213,14 +213,14 @@ func (d *debugger) buildView() view {
 	}
 	// The token tape is the prelude followed by the input; show each with
 	// its own read position.
-	v.InputHead = d.m.tokens.head - d.m.preludeLen
+	v.InputHead = d.m.tokens.position() - d.m.preludeLen
 	if v.InputHead < 0 {
 		v.InputHead = 0
 	}
 	if p := d.scenario.Prelude; p != nil && p.Text != "" {
 		v.Prelude = p.Text
 		v.PreludePath = p.Path
-		v.PreludeHead = d.m.tokens.head
+		v.PreludeHead = d.m.tokens.position()
 		if v.PreludeHead > d.m.preludeLen {
 			v.PreludeHead = d.m.preludeLen
 		}
