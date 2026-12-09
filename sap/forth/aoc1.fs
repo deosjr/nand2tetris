@@ -1,6 +1,65 @@
 CREATE ARR 1000 ALLOT
 
-VARIABLE ZERO
+VARIABLE EMPTY ( = 0 )
+VARIABLE FULL 999 FULL !
+VARIABLE M1
+VARIABLE M2
+VARIABLE M3
+
+DEFER COMP   ( COMP is either < or >= )
+
+: >= < 0 = ; ( invert truthiness of < )
+
+: TEST3
+    1000                ( N )
+    BEGIN
+        1 - DUP         ( until N=0 )
+    WHILE
+        DUP ARR + @     ( N V= *[ARR+N] )
+        DUP IF          ( skip V=0 )
+        DUP M3 @ @ SWAP COMP ( N V *M3<V )
+        IF
+            DUP M2 @ @ SWAP COMP     ( N V *M2<V )
+            IF
+                M1 @ @ SWAP COMP     ( N *M1<V )
+                IF
+                    DUP ARR +     ( N ARR+N )
+                    M2 @ M3 !
+                    M1 @ M2 !
+                    M1 !
+                ELSE
+                    DUP ARR +     ( N ARR+N )
+                    M2 @ M3 !
+                    M2 !
+                THEN
+            ELSE
+                DROP 
+                DUP ARR +
+                M3 !
+            THEN
+        ELSE
+            DROP
+        THEN
+        ELSE DROP THEN ( matches skip V=0 )
+    REPEAT DROP
+    ." ANS="
+    M1 @ ARR - .
+    42 EMIT 32 EMIT
+    M2 @ ARR - .
+    42 EMIT 32 EMIT
+    M3 @ ARR - . ;
+
+: TEST< ['] < [ ' COMP >BODY ] LITERAL !
+  EMPTY M1 !
+  EMPTY M2 !
+  EMPTY M3 !
+  TEST3 ;
+
+: TEST> ['] >= [ ' COMP >BODY ] LITERAL !
+  FULL M1 !
+  FULL M2 !
+  FULL M3 !
+  TEST3 ;
 
 : AOC
     BEGIN               ( count occurances in ARR )
@@ -11,44 +70,10 @@ VARIABLE ZERO
         @ 1 + SWAP !    ( *[ARR+N] = *[ARR+N]+1 )
     REPEAT DROP 
 
-    ( using the stack for current max values )
-    ZERO ZERO ZERO      ( first- second- third-highest, or M1 M2 M3 )
+    TEST<
+    10 EMIT
+    TEST>
 
-    1000                ( N )
-    BEGIN
-        1 - DUP         ( until N=0 )
-    WHILE
-        DUP >R ARR + @  ( V= *[ARR+N] ) ( N )
-        DUP >R          ( M1 M2 M3 V ) ( N V )
-        OVER @ SWAP <   ( M1 M2 M3 *M3<V ) ( N V )
-        IF
-            DROP R>     ( M1 M2 V ) ( N )
-            DUP >R      ( M1 M2 V ) ( N V )
-            OVER @ SWAP < ( M1 M2 *M2<V ) ( N V )
-            IF
-                R> SWAP >R      ( M1 V ) ( N M2 )
-                DUP >R          ( M1 V ) ( N M2 V )
-                OVER @ SWAP <   ( M1 *M1<V ) ( N M2 V )
-                IF
-                    R> DROP R> R> ( M1 M2 N ) ( )
-                    DUP >R        ( M1 M2 N ) ( N )
-                    SWAP >R       ( M1 N ) ( N M2 )
-                    ARR + SWAP    ( ARR+N M1 ) ( N M2 )
-                    R> R>         ( ARR+N M1 M2 N )
-                ELSE
-                    R> DROP R> R> ( M1 M2 N ) ( )
-                    DUP >R        ( M1 M2 N ) ( N )
-                    ARR + SWAP R> ( M1 ARR+N M2 N )
-                THEN
-            ELSE
-                R> DROP R> DUP ( M1 M2 N N ) ( )
-                ARR + SWAP     ( M1 M2 ARR+N N )
-            THEN
-        ELSE
-            R> DROP R>  ( M1 M2 M3 N ) ( )
-        THEN
-    REPEAT DROP
-    ." ANS=" ARR - . 42 EMIT 32 EMIT ARR - . 42 EMIT 32 EMIT ARR - .
     BYE ;
 
 AOC
