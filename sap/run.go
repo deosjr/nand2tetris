@@ -71,6 +71,7 @@ func (s *Scenario) runSource(src *prelude, twoPass bool) *fileRun {
 			}
 		}
 	}
+	spSet := false // the kernel has set SP up; before that it is 0
 	started := time.Now()
 	told := started
 	for !m.cpu.Halted() {
@@ -90,7 +91,20 @@ func (s *Scenario) runSource(src *prelude, twoPass bool) *fileRun {
 		// A push beyond the last cell of the data stack lands in whatever
 		// memory comes next, and from there on nothing can be trusted:
 		// the machine is stopped at once.
-		if sp := m.cpu.X[s.Forth.SPReg].Out(); sp > stackEnd {
+		sp := m.cpu.X[s.Forth.SPReg].Out()
+		switch {
+		case sp >= s.Forth.DSBase:
+			spSet = true
+		case spSet:
+			// Below the base there is no stack, only the cells of whatever
+			// lives there, and the next push would overwrite them.
+			r.Err = fmt.Errorf("the data stack is empty and a word took one more value from it: SP is %03X, below the base at %03X", sp, s.Forth.DSBase)
+			r.FirstErr = at
+		}
+		if r.Err != nil {
+			break
+		}
+		if sp > stackEnd {
 			r.Err = fmt.Errorf("the data stack is full: it has room for %d values, from %03X to %03X, and one more was pushed, over the cell at %03X",
 				dataStackCells, s.Forth.DSBase, stackEnd-1, stackEnd)
 			r.FirstErr = at
@@ -159,7 +173,11 @@ func (r *fileRun) place(offset int) string {
 			if l.File != "" {
 				file = l.File + " "
 			}
-			return fmt.Sprintf("%s%sline %d: %s", pass, file, l.Line, strings.TrimSpace(l.Text))
+			text := strings.TrimSpace(l.Text)
+			if len(text) > 60 {
+				text = text[:60] + "..."
+			}
+			return fmt.Sprintf("%s%sline %d: %s", pass, file, l.Line, text)
 		}
 	}
 	return pass + "the end of the file"
@@ -185,7 +203,9 @@ func (r *fileRun) report(w io.Writer) {
 	switch {
 	case r.Err != nil:
 		fmt.Fprintf(w, "stopped: %v\n", r.Err)
-		fmt.Fprintf(w, "         the machine had read up to %s\n", r.place(r.FirstErr))
+		if r.FirstErr >= 0 {
+			fmt.Fprintf(w, "         the machine had read up to %s\n", r.place(r.FirstErr))
+		}
 		return
 	case r.Stack != nil:
 		fmt.Fprintf(w, "stack:   %s\n", stackString(r.Stack))

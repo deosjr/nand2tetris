@@ -141,3 +141,20 @@ func TestRunSourceStopsWhenTheStackIsFull(t *testing.T) {
 		t.Errorf("placed at %q, want %q", got, want)
 	}
 }
+
+func TestRunSourceStopsWhenTheStackIsEmpty(t *testing.T) {
+	s, err := newForthScenario("asm/interpreter.asm", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := s.preludeProblem(); p != "" {
+		t.Skipf("the prelude does not load: %s", p)
+	}
+	r := s.runSource(sourceFile(t, "1 2 +\n: EAT DROP DROP ;\n7\nEAT EAT\n9\n"), false)
+	if r.Err == nil || !strings.Contains(r.Err.Error(), "the data stack is empty") {
+		t.Fatalf("a drop too many: err %v", r.Err)
+	}
+	if got, want := r.place(r.FirstErr), "line 4: EAT EAT"; got != want {
+		t.Errorf("placed at %q, want %q", got, want)
+	}
+}

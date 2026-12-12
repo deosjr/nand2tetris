@@ -8,6 +8,10 @@ A golang simulator for the Hack machine described in The Elements of Computing S
 
 A hardware hack on the Hack machine to support lisp instructions at the hardware level. Described in more detail in https://deosjr.github.io/nand2lisp.html
 
+### CM
+
+A Connection Machine (W. Daniel Hillis, 1985) built exercise by exercise: one-bit cells, a grid, and later a router and the SAP3 Forth as its sequencer. `cd cm && go test -run TestExercises -v` prints what to build next. See `cm/README.md`.
+
 ### SAP
 
 From the book Digital Computer Electronics by Albert Paul Malvino, a different set of architectures simulated in a similar way.
