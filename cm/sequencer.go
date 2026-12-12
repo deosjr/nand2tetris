@@ -266,3 +266,39 @@ func (s *Sequencer) Less(dst, a, b Field) {
 		Read: 1, Write: FlagZero,
 	})
 }
+
+func (s *Sequencer) ShiftLeft(f Field) {
+	for i := 0; i < int(f.Len); i++ {
+		var read uint8 = 1
+		if i == 0 {
+			read = FlagZero // overwrite first bit with 0
+		}
+		s.machine.Exec(Nano{
+			Cond: FlagContext, Sense: true, // all cells in context
+			A:     f.Addr + uint16(i),
+			B:     f.Addr + uint16(i),
+			Mem:   0xAA, // flag=1
+			Flag:  0xF0, // value of A
+			Read:  read,
+			Write: 1,
+		})
+	}
+}
+
+func (s *Sequencer) ShiftRight(f Field) {
+	for i := int(f.Len) - 1; i >= 0; i-- {
+		var read uint8 = 1
+		if i == int(f.Len)-1 {
+			read = FlagZero // overwrite last bit with 0
+		}
+		s.machine.Exec(Nano{
+			Cond: FlagContext, Sense: true, // all cells in context
+			A:     f.Addr + uint16(i),
+			B:     f.Addr + uint16(i),
+			Mem:   0xAA, // flag=1
+			Flag:  0xF0, // value of A
+			Read:  read,
+			Write: 1,
+		})
+	}
+}
