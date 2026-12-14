@@ -41,6 +41,13 @@ type chipPins interface {
 	SetFlag(cell int, flag uint8, v bit)
 }
 
+// chipNews is a chip with its NEWS pins (set 4).
+type chipNews interface {
+	chipPins
+	NewsOut() uint8
+	NewsIn(pins uint8)
+}
+
 type machSize interface{ Cells() int }
 type machMemory interface {
 	Peek(cell int, addr uint16) bit
@@ -891,10 +898,65 @@ func checkShift() error {
 }
 
 func checkMul() error {
-	return checkOps(func(s any, a, b, d Field) []opCase {
+	err := checkOps(func(s any, a, b, d Field) []opCase {
 		k := s.(seqMul)
 		return []opCase{{"Mul", func() { k.Mul(d, a, b) }, func(x, y int) int { return x * y }}}
 	})
+	if err != nil {
+		return err
+	}
+	for _, w := range [][3]uint16{{6, 6, 12}, {4, 8, 6}, {8, 5, 6}} {
+		if err := checkMulWidths(w[0], w[1], w[2]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkMulWidths multiplies fields of unequal width under a random
+// context. Every bit around the three fields is 1, so that a Mul that
+// reads past the end of a or b gets a wrong answer rather than a lucky 0.
+func checkMulWidths(aLen, bLen, dLen uint16) (err error) {
+	name := fmt.Sprintf("Mul with a of %d bits, b of %d bits and dst of %d bits", aLen, bLen, dLen)
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%s panicked: %v", name, r)
+		}
+	}()
+	m, s, err := newSequencer(4)
+	if err != nil {
+		return err
+	}
+	a, b, d, ctx := Field{0, aLen}, Field{20, bLen}, Field{40, dLen}, Field{60, 1}
+	dmask := 1<<dLen - 1
+	before := 0xABC & dmask
+	rng := rand.New(rand.NewSource(11))
+	xs, ys, in := make([]int, m.Cells()), make([]int, m.Cells()), make([]bool, m.Cells())
+	for c := range xs {
+		for addr := uint16(0); addr < 60; addr++ {
+			m.Poke(c, addr, true)
+		}
+		xs[c], ys[c], in[c] = rng.Intn(1<<aLen), rng.Intn(1<<bLen), rng.Intn(4) != 0
+		load(m, c, a, xs[c])
+		load(m, c, b, ys[c])
+		load(m, c, d, before)
+		load(m, c, ctx, b2i(bit(in[c])))
+	}
+	s.(seqContext).Where(ctx)
+	s.(seqMul).Mul(d, a, b)
+	for c := range xs {
+		want, where := before, "is outside the context, so the result field should be untouched"
+		if in[c] {
+			want, where = xs[c]*ys[c]&dmask, "is in the context"
+		}
+		if got := read(m, c, d); got != want {
+			return fmt.Errorf("%s: cell %d (%s) has a=%d, b=%d and ended with %d, want %d", name, c, where, xs[c], ys[c], got, want)
+		}
+		if read(m, c, a) != xs[c] || read(m, c, b) != ys[c] {
+			return fmt.Errorf("%s changed one of its operands in cell %d", name, c)
+		}
+	}
+	return nil
 }
 
 func checkAny() error {
@@ -1009,6 +1071,186 @@ var compass = []struct {
 	dx, dy int
 }{{North, "north", 0, -1}, {East, "east", 1, 0}, {West, "west", -1, 0}, {South, "south", 0, 1}}
 
+var newsName = map[uint8]string{North: "North", East: "East", West: "West", South: "South"}
+
+// chipHears says whom cell k of a chip listens to in direction dir: a
+// cell of the same chip, or (cell -1) one of the four pins on that side.
+func chipHears(k int, dir uint8) (cell, pin int) {
+	row, col := k/4, k%4
+	switch dir {
+	case North:
+		if row == 0 {
+			return -1, col
+		}
+		return k - 4, 0
+	case South:
+		if row == 3 {
+			return -1, col
+		}
+		return k + 4, 0
+	case East:
+		if col == 3 {
+			return -1, row
+		}
+		return k + 1, 0
+	default: // West
+		if col == 0 {
+			return -1, row
+		}
+		return k - 1, 0
+	}
+}
+
+// chipSends lists, in the order of the pins, the four cells whose flag
+// results leave the chip when everybody listens in direction dir: the
+// side facing away from dir.
+func chipSends(dir uint8) [4]int {
+	switch dir {
+	case North:
+		return [4]int{12, 13, 14, 15}
+	case South:
+		return [4]int{0, 1, 2, 3}
+	case East:
+		return [4]int{0, 4, 8, 12}
+	default: // West
+		return [4]int{3, 7, 11, 15}
+	}
+}
+
+// chipGrid draws one bit of each of the sixteen cells as the 4 by 4 grid.
+func chipGrid(w uint16) string {
+	var sb strings.Builder
+	for row := 0; row < 4; row++ {
+		sb.WriteString("\n      ")
+		for col := 0; col < 4; col++ {
+			fmt.Fprintf(&sb, " %d", w>>(row*4+col)&1)
+		}
+	}
+	return sb.String()
+}
+
+func checkChipNews() error {
+	// the examples of the exercise
+	for _, ex := range []struct {
+		name   string
+		ins    Nano
+		global bit
+		out    uint8
+		in     uint8
+		news   uint16
+	}{
+		{"example 1, listening north", Nano{Mem: 0xF0, Flag: 0xF0, Write: FlagZero, Cond: FlagZero, News: North}, true, 0b1010, 0b0110, 0x5C36},
+		{"example 2, listening east", Nano{Mem: 0xF0, Flag: 0xF0, Write: FlagZero, Cond: FlagZero, News: East}, true, 0b0101, 0b0011, 0x52E9},
+		{"example 3, listening north while no cell takes part", Nano{Mem: 0xF0, Flag: 0xF0, Write: FlagZero, Cond: 0, Sense: true, News: North}, false, 0b1010, 0b0110, 0x5C36},
+	} {
+		c := newChip().(chipNews)
+		c.LoadA(0xA5C3)
+		c.LoadB(0)
+		pins, global := c.Store(ex.ins)
+		what := fmt.Sprintf("%s: LoadA(0xA5C3), LoadB(0), Store(%v)", ex.name, ex.ins)
+		if pins != 0xA5C3 || global != ex.global {
+			return fmt.Errorf("%s\n  gives pins %#04x and global %d, want 0xa5c3 and %d", what, pins, b2i(global), b2i(ex.global))
+		}
+		if got := chipFlags(c, FlagNews); got != 0 {
+			return fmt.Errorf("%s\n  has changed the NEWS flags already:%s\n  They change in NewsIn and nowhere else", what, chipGrid(got))
+		}
+		if got := c.NewsOut(); got != ex.out {
+			return fmt.Errorf("%s\n  then NewsOut() gives %04b, want %04b (pin 0 on the right)", what, got, ex.out)
+		}
+		c.NewsIn(ex.in)
+		if got := chipFlags(c, FlagNews); got != ex.news {
+			return fmt.Errorf("%s\n  then NewsIn(%04b) leaves the NEWS flags as%s\n  want%s", what, ex.in, chipGrid(got), chipGrid(ex.news))
+		}
+	}
+
+	// random instructions against sixteen model cells
+	c := newChip().(chipNews)
+	rng := rand.New(rand.NewSource(12))
+	var model [16]*modelCell
+	for k := range model {
+		model[k] = newModelCell()
+		for f := uint8(0); f < 8; f++ {
+			v := bit(rng.Intn(2) == 1)
+			c.SetFlag(k, f, v)
+			model[k].flags[f] = v
+		}
+	}
+	inputs := append([]uint8{FlagNews, FlagNews, FlagZero}, generalFlags...)
+	same := func(what, when string) error {
+		for k, m := range model {
+			for f := uint8(0); f <= FlagNews; f++ {
+				if c.Flag(k, f) != m.flags[f] {
+					return fmt.Errorf("%s\n  %s flag %d of cell %d is %d, want %d", what, when, f, k, b2i(c.Flag(k, f)), b2i(m.flags[f]))
+				}
+			}
+		}
+		return nil
+	}
+	for step := 0; step < 2000; step++ {
+		a, b := uint16(rng.Intn(1<<16)), uint16(rng.Intn(1<<16))
+		ins := randomNano(rng, MemoryBits, true)
+		ins.Read, ins.Write = inputs[rng.Intn(len(inputs))], uint8(rng.Intn(16))
+		if rng.Intn(2) == 0 {
+			ins.Cond = inputs[rng.Intn(len(inputs))]
+		}
+		c.LoadA(a)
+		c.LoadB(b)
+		pins, global := c.Store(ins)
+		at := ins
+		at.A, at.B = 0, 1
+		var wantPins uint16
+		var result, took [16]bit
+		wantGlobal := bit(false)
+		for k, m := range model {
+			m.mem[0], m.mem[1] = a>>k&1 == 1, b>>k&1 == 1
+			result[k], took[k] = m.step(at)
+			wantGlobal = wantGlobal || (result[k] && took[k])
+			if m.mem[0] {
+				wantPins |= 1 << k
+			}
+		}
+		what := fmt.Sprintf("instruction %d: LoadA(%#04x), LoadB(%#04x), Store(%v)", step, a, b, ins)
+		if pins != wantPins {
+			return fmt.Errorf("%s\n  gives pins %016b\n         want %016b (cell 0 on the right)", what, pins, wantPins)
+		}
+		if global != wantGlobal {
+			return fmt.Errorf("%s\n  gives global %d, want %d", what, b2i(global), b2i(wantGlobal))
+		}
+		if err := same(what, "after Store"); err != nil {
+			return err
+		}
+		var wantOut uint8
+		for pin, k := range chipSends(ins.News) {
+			wantOut |= uint8(b2i(result[k])) << pin
+		}
+		if got := c.NewsOut(); got != wantOut {
+			return fmt.Errorf("%s\n  then NewsOut() gives %04b, want %04b (pin 0 on the right): listening %s, the flag results of cells %v leave the chip, whether or not those cells took part",
+				what, got, wantOut, newsName[ins.News], chipSends(ins.News))
+		}
+		in := uint8(rng.Intn(16))
+		c.NewsIn(in)
+		for k, m := range model {
+			from, pin := chipHears(k, ins.News)
+			want, why := bit(in>>pin&1 == 1), fmt.Sprintf("pin %d", pin)
+			if from >= 0 {
+				want, why = result[from], fmt.Sprintf("cell %d, whose flag result was %d", from, b2i(result[from]))
+				if !took[from] {
+					why += " (it sat the instruction out and still sends)"
+				}
+			}
+			m.flags[FlagNews] = want
+			if got := c.Flag(k, FlagNews); got != want {
+				return fmt.Errorf("%s\n  then NewsIn(%04b) leaves the NEWS flag of cell %d as %d, want %d: listening %s, it hears %s",
+					what, in, k, b2i(got), b2i(want), newsName[ins.News], why)
+			}
+		}
+		if err := same(what, fmt.Sprintf("after NewsIn(%04b)", in)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func checkNewsFlag() error {
 	const n = 4
 	m, err := fullMachine(n)
@@ -1033,6 +1275,20 @@ func checkNewsFlag() error {
 				nx, ny := (x+d.dx+side)%side, (y+d.dy+side)%side
 				if got := m.Flag(GridCell(n, x, y), FlagNews); got != pat[ny][nx] {
 					return fmt.Errorf("listening %s: the cell at column %d, row %d has NEWS flag %d; its neighbour at column %d, row %d sent %d", d.name, x, y, b2i(got), nx, ny, b2i(pat[ny][nx]))
+				}
+			}
+		}
+	}
+	// A neighbour that sits the instruction out still sends. Flag 0 is 0
+	// everywhere, so no cell takes part; the flag result is the opposite
+	// of the bit at address 0.
+	for _, d := range compass {
+		m.Exec(Nano{A: 0, Mem: 0xF0, Flag: 0x0F, Write: FlagZero, Cond: 0, Sense: true, News: d.dir})
+		for y := 0; y < side; y++ {
+			for x := 0; x < side; x++ {
+				nx, ny := (x+d.dx+side)%side, (y+d.dy+side)%side
+				if got := m.Flag(GridCell(n, x, y), FlagNews); got != !pat[ny][nx] {
+					return fmt.Errorf("listening %s during an instruction that no cell takes part in: the cell at column %d, row %d has NEWS flag %d; its neighbour at column %d, row %d had flag result %d, and a cell that sits out still sends", d.name, x, y, b2i(got), nx, ny, b2i(!pat[ny][nx]))
 				}
 			}
 		}

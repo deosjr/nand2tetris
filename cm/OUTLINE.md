@@ -208,9 +208,16 @@ You write: Go for the wiring, then micro-code on top of set 3.
 1. The NEWS flag: after every instruction it holds the flag result of the
    neighbour to the north, east, west or south, as that instruction
    selected. [T 4.2] That it is latched whether or not the neighbour's
-   condition held is [ours].
-2. The grid: 4 x 4 cells inside a chip, chips joined edge to edge. [T 4.1]
-   What happens at the outer edge is [ours]: it wraps.
+   condition held is [ours]. First on one chip: twelve cells hear a cell
+   of the chip, the four on the edge hear a NEWS pin, and the far edge
+   drives its pins. The thesis names the pins [T 4.1] without counting
+   them; sixteen, each in or out according to the direction, is [ours].
+2. The grid: 4 x 4 cells inside a chip, chips joined edge to edge through
+   their NEWS pins, without the router. [T 4.1] Three things are [ours]:
+   the numbering (row by row, `GridCell`); that a direction names the
+   neighbour a cell listens to, where the thesis can also be read as the
+   way the data moves; and that the outer edge wraps, where the thesis
+   says the path was used for input and output.
 3. Move a field to the neighbouring cell. One instruction per bit and one
    more: each instruction stores the bit that arrived and sends the next.
 4. Count: each cell adds itself and its two neighbours in the row, then

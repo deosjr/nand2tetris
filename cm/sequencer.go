@@ -2,6 +2,7 @@ package cm
 
 func init() {
 	Built.NewSequencer = NewSequencer
+	Built.Collatz = Collatz
 }
 
 type Sequencer struct {
@@ -124,6 +125,10 @@ func (s *Sequencer) Xor(dst, src Field) {
 }
 
 func (s *Sequencer) Add(dst, src Field) {
+	s.add(dst, src, FlagContext)
+}
+
+func (s *Sequencer) add(dst, src Field, cond uint8) {
 	if dst.Len < src.Len {
 		panic("invalid add")
 	}
@@ -143,7 +148,7 @@ func (s *Sequencer) Add(dst, src Field) {
 			b = a
 		}
 		s.machine.Exec(Nano{
-			Cond: FlagContext, Sense: true, // if flag[context] == 1
+			Cond: cond, Sense: true, // if flag[cond] == 1
 			A:     a,
 			B:     b,
 			Mem:   mem,
@@ -300,5 +305,158 @@ func (s *Sequencer) ShiftRight(f Field) {
 			Read:  read,
 			Write: 1,
 		})
+	}
+}
+
+func (s *Sequencer) Mul(dst, a, b Field) {
+	s.machine.Exec(Nano{
+		Cond: FlagContext, Sense: true,
+		A: b.Addr, B: b.Addr,
+		Mem:  0xF0, // keep A
+		Flag: 0xCC, // least-valued bit of B
+		Read: FlagZero, Write: 2,
+	})
+
+	// if least-value bit is 0, zero dst out
+	// otherwise copy A into the destination
+	for i := 0; i < int(dst.Len); i++ {
+		// padding zeroes if len(a) < len(dst)
+		if i >= int(a.Len) {
+			s.machine.Exec(Nano{
+				Cond: FlagContext, Sense: true,
+				A:   dst.Addr + uint16(i),
+				B:   dst.Addr + uint16(i),
+				Mem: 0x0, Write: FlagZero,
+			})
+			continue
+		}
+		s.machine.Exec(Nano{
+			Cond: FlagContext, Sense: true, // if flag[context] == 1
+			A:    dst.Addr + uint16(i),
+			B:    a.Addr + uint16(i),
+			Mem:  0x88,
+			Read: 2, Write: FlagZero,
+		})
+	}
+
+	// for the remaining bits of B that fit into dst,
+	// check and AND them with the context flag.
+	for i := 1; i < int(dst.Len); i++ {
+		if i >= int(b.Len) {
+			return
+		}
+		i16 := uint16(i)
+		s.machine.Exec(Nano{
+			Cond: FlagZero, // always/everyone
+			A:    b.Addr + i16,
+			B:    b.Addr + i16,
+			Mem:  0xF0, // keep A
+			Flag: 0x88, // next bit of B AND context
+			Read: FlagContext, Write: 2,
+		})
+		// we don't need to shift, we can read A at an offset
+		dstField := Field{dst.Addr + i16, dst.Len - i16}
+		aLen := a.Len
+		if aLen > dstField.Len {
+			aLen = dstField.Len
+		}
+		aField := Field{a.Addr, aLen}
+		s.add(dstField, aField, 2)
+	}
+}
+
+func (s *Sequencer) Any(b Field) bit {
+	s.machine.Exec(Nano{
+		Cond: FlagContext, Sense: true,
+		A: b.Addr, B: b.Addr,
+		Mem: 0xF0, Flag: 0xF0,
+		Read: FlagZero, Write: FlagZero,
+	})
+	return s.machine.Global()
+}
+
+func (s *Sequencer) Max(f Field) (value int, found bit) {
+	for i := int(f.Len) - 1; i >= 0; i-- {
+		addr := f.Addr + uint16(i)
+		s.machine.Exec(Nano{
+			Cond: FlagContext, Sense: true,
+			A: addr, B: addr,
+			Mem: 0xF0, Flag: 0xF0,
+			Read: FlagZero, Write: FlagZero,
+		})
+		// if _any_ cell has this bit set, max has it
+		// so drop all cells that do not have it set
+		// if not, no cells drop out of context here
+		if !s.machine.Global() {
+			continue
+		}
+		value = value | (1 << i)
+		s.machine.Exec(Nano{
+			Cond: FlagContext, Sense: true,
+			A: addr, B: addr,
+			Mem: 0xF0, Flag: 0xF0,
+			Read: FlagZero, Write: FlagContext,
+		})
+		if s.machine.Global() == false {
+			// candidate set is empty, give up early
+			found = false
+			break
+		}
+		found = true
+	}
+	return value, found
+}
+
+func (s *Sequencer) PickOne(self Field) (cell int, found bit) {
+	// pick a 'random' cell out of context, given that each cell
+	// stores its own address in the 'self' Field
+	return s.Max(self)
+}
+
+// Collatz runs 3n+1 (odd) or n/2 (even) until 1
+// each cell starts loaded with its own address in n
+// and the answer field steps starts at 0, counting iterations
+// Memory from free and upward is available as scratch
+// TODO: this can be made way more efficient!
+func Collatz(m Machine, n, steps Field, free uint16) {
+	s := NewSequencer(m).(*Sequencer)
+	oneConstField := Field{Addr: free, Len: n.Len} // has to be n.Len for Equal
+	threeConstField := Field{Addr: free + n.Len, Len: 2}
+	equalField := Field{Addr: free + n.Len + 2, Len: 1}
+	lowBitField := Field{Addr: free + n.Len + 3, Len: 1}
+	ctxField := Field{Addr: free + n.Len + 4, Len: 1}
+	s.Everywhere()
+	s.Const(oneConstField, 1) // store 1 to compare to
+	s.Const(threeConstField, 3)
+	for {
+		s.Everywhere()
+		s.Equal(equalField, n, oneConstField)
+		s.Not(equalField)
+		s.Where(equalField)
+		if !s.machine.Global() {
+			// everything left in context = 1
+			break
+		}
+		s.Add(steps, Field{oneConstField.Addr, 1}) // steps++
+
+		s.Move(lowBitField, Field{n.Addr, 1}) // low bit of n = 0 (even) or 1 (odd)
+		s.Move(ctxField, lowBitField)
+		s.Where(ctxField)
+		if s.machine.Global() {
+			// odd numbers
+			s.Move(oneConstField, n)
+			s.Mul(n, oneConstField, threeConstField)
+			s.Const(oneConstField, 1)
+			s.Add(n, Field{oneConstField.Addr, 1})
+			s.Not(ctxField)
+		}
+		s.Where(equalField)
+		s.Not(lowBitField)
+		s.Where(lowBitField)
+		if s.machine.Global() {
+			// even numbers
+			s.ShiftRight(n)
+			s.Not(lowBitField)
+		}
 	}
 }

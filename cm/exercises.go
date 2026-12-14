@@ -862,6 +862,8 @@ something.`,
 		Key: "MUL", Set: 3, Title: "multiply",
 		Goal: "Multiplication by shifting and adding.",
 		Explain: `Mul(dst, a, b) puts a times b in dst, cut off at the width of dst.
+The three fields need not be equally wide: two 6-bit numbers into a
+12-bit dst is how you keep a whole product.
 
 For each bit of b: in the cells where that bit is 1, add a into dst,
 moved up by that many places. "In the cells where that bit is 1" is a
@@ -871,7 +873,7 @@ need both at once.
 Count the instructions when you are done. An addition costs about its
 width; a multiplication costs about its width squared.`,
 		Build:   `    Mul(dst, a, b Field)        (dst does not overlap a or b)`,
-		Checked: "Random 12-bit numbers under a random context.",
+		Checked: "Random 12-bit numbers under a random context, then fields of unequal width.",
 		Hint: `A second flag can hold "context AND this bit of b", made by one
 instruction, and the additions can be conditional on that flag
 instead.`,
@@ -905,9 +907,18 @@ it, and nobody drops out. Go on to the next bit down.
 Max(f) returns the largest value of f in the context and whether the
 context has any cell at all.
 
-PickOne(self) turns a set of cells into one cell. Given a field in
-which every cell holds its own address, it returns the address of one
-cell of the context. It is the same search.`,
+PickOne(self) turns a set of cells into one cell. A context is a set:
+an instruction reaches all of its cells at once, and the global line
+says whether anybody is there, not who. To work through a set one
+member at a time, or to grab one free cell out of many, something
+has to tell the members apart. The one thing that always differs
+between two cells is their address.
+
+So self is a field in which every cell holds its own address; the
+check fills it in. PickOne(self) returns the address of one cell of
+the context, whichever you like, and whether there was one at all.
+With cells 3, 77 and 200 in the context, 200 is a right answer, and
+so are 3 and 77. It is the same search as Max.`,
 		Build: `    Max(f Field) (value int, found bit)
     PickOne(self Field) (cell int, found bit)`,
 		Checked: "A random context of 256 cells; an empty context. Two instructions per bit and a few more are enough.",
@@ -938,7 +949,11 @@ needs more than 14 bits.`,
     func(m Machine, n, steps Field, free uint16)
 
 n and steps are already loaded. Memory from address free upwards is
-yours for scratch fields.`,
+yours for scratch fields.
+
+You get a machine, not a sequencer: make your own around it. The
+machine is fresh, so every flag is 0 and no context is set when you
+start. Afterwards only n and steps are looked at, not the flags.`,
 		Checked: "The step count of every cell against an ordinary loop.",
 		Hint: `Decide who is odd and who is even before you change anybody: after
 3n+1 an odd number is even, and it must not be halved in the same
@@ -949,32 +964,188 @@ round.`,
 
 	// ------------------------------------------------------------ set 4
 	{
-		Key: "NEWS", Set: 4, Title: "the NEWS flag",
-		Goal: "A cell hears the flag result of the neighbour it listens to.",
+		Key: "PINS", Set: 4, Title: "the NEWS pins: four edges of a chip",
+		Goal: "Inside a chip a cell hears its neighbour; at the edge it hears a pin.",
 		Explain: `Until now cells only talked to the host. The cells are also laid out
 as a grid, and each has a wire from its neighbours to the north, east,
-west and south.
+west and south. The router of set 7 has no part in this: these are
+plain wires from cell to cell.
 
-Flag 8 is the NEWS flag. After every instruction it holds the flag
-result of one neighbour: the one in the direction the instruction
-named in its News field. It is latched whether or not that neighbour's
-condition held. (The thesis does not say; this is a choice.)
+Start with one chip. Its sixteen cells are a 4 by 4 grid, numbered
+row by row. The wires between two cells of the chip never leave it.
+The sixteen that stick out, four on each side, end in the chip's NEWS
+pins.
 
-The layout is fixed by GridCell in given.go: 4 by 4 cells in a chip,
-chips in a square, both numbered row by row. At the outer edge the
-grid wraps around: the west neighbour of column 0 is the last column.
-(Also a choice.)
+Flag 8 is the NEWS flag. An instruction names one direction in its
+News field, the same for every cell of the machine. At the end of the
+instruction every cell's NEWS flag takes the flag result of its
+neighbour in that direction: News = North means "listen to the cell
+to your north".
 
-Every cell's new NEWS flag depends on a neighbour's result in the same
-instruction, so work out all the results first and latch afterwards.`,
-		Build: `A change to Exec. The NEWS flag is read like any other flag, as
-Read or Cond in a later instruction, and through Flag(cell, 8).`,
-		Diagram: `          north (row - 1)
-              |
-    west ---- X ---- east      News = North: X's NEWS flag becomes
-              |                the flag result of the cell above it
-          south (row + 1)`,
-		Checked: "A random pattern on a 16 by 16 grid, listening in each of the four directions.",
+So with News = North everything moves one row south. The top row has
+no cell above it on the chip: its four bits come in over the north
+pins. The bottom row's results have nowhere to go on the chip: they
+leave over the south pins, for the chip below. The east and west pins
+do nothing in that instruction.
+
+A cell that sits the instruction out still sends. It stores nothing
+and keeps its flags, but its ALU produces a flag result all the same,
+and the wire carries it.
+
+An instruction can read the NEWS flag, as Read or Cond. No instruction
+can write it.
+
+Why two steps. On the real chip the wires carry the flag results
+during the third clock cycle and every NEWS flag latches at its end.
+A simulation needs two steps for that, because the outgoing bits of
+every chip must exist before any chip takes its incoming ones. It is
+still one instruction of three cycles.
+
+Thesis and choices. The thesis (4.1, 4.2) gives the 4 by 4 grid on
+the chip, NEWS pins that carry it on to adjacent chips, a two-bit
+direction, and a flag holding the flag output of that neighbour.
+Chosen here:
+
+  - Sixteen pins, each an input or an output depending on the
+    direction. The thesis does not count them. Sixteen is the least
+    that works, and it works because the whole machine listens the
+    same way in an instruction: no link ever carries both ways at
+    once. The package had 68 pins for everything.
+  - The numbering of cells and pins.
+  - What a direction means. The thesis can also be read the other way
+    round, as "data moves north".
+  - That a cell which sits out still sends.`,
+		Build: `Two more methods on your chip:
+
+    NewsOut() uint8
+    NewsIn(pins uint8)
+
+NewsOut comes after Store. It gives the four bits that leave the chip
+in this instruction: the flag results, in that Store, of the four
+cells on the side facing away from the direction listened to.
+
+NewsIn(pins) ends the instruction. It hands the chip the four bits
+that arrive on the side listened to, and every NEWS flag takes its
+new value: from a pin for the four cells on that side, from the
+neighbour on the chip for the other twelve.
+
+    News     arrives at              leaves from
+    North    row 0     0  1  2  3    row 3     12 13 14 15
+    South    row 3    12 13 14 15    row 0      0  1  2  3
+    East     column 3  3  7 11 15    column 0   0  4  8 12
+    West     column 0  0  4  8 12    column 3   3  7 11 15
+
+Bit 0 of the four is the first cell listed, bit 3 the last: along a
+row the columns from west to east, along a column the rows from north
+to south.
+
+Store itself must leave the NEWS flags alone; they change in NewsIn
+and nowhere else.`,
+		Examples: `A chip with all flags 0. The flag result of every cell is its own bit
+of A (Flag: 0xF0), and nothing is stored that was not there.
+
+    LoadA(0xA5C3)       as a grid:    1 1 0 0     row 0, cells 0-3
+    LoadB(0)                          0 0 1 1
+                                      1 0 1 0
+                                      0 1 0 1     row 3, cells 12-15
+
+1. Listening north:
+
+    Store(Nano{Mem: 0xF0, Flag: 0xF0, Write: FlagZero,
+               Cond: FlagZero, News: North})
+    NewsOut()        gives 0b1010: row 3 leaves, 0 1 0 1 from west
+    NewsIn(0b0110)   and the NEWS flags are
+
+        0 1 1 0      the pins
+        1 1 0 0      what row 0 sent
+        0 0 1 1      what row 1 sent
+        1 0 1 0      what row 2 sent
+
+2. Listening east, on a new chip:
+
+    the same Store with News: East
+    NewsOut()        gives 0b0101: column 0 leaves, 1 0 1 0 from north
+    NewsIn(0b0011)   and the NEWS flags are
+
+        1 0 0 1      every cell has the bit of the cell to its east;
+        0 1 1 1      column 3 has the pins, 1 1 0 0 from north
+        0 1 0 0
+        1 0 1 0
+
+3. Example 1 again, but with Cond: 0, Sense: true. Flag 0 is 0 in
+   every cell, so no cell takes part and Store reports global 0. NewsOut
+   and the NEWS flags come out exactly as in example 1.`,
+		Diagram: `                    north pins (in when News = North)
+                      |    |    |    |
+                   +---------------------+
+                   |  0    1    2    3   |
+     west pins  -- |  4    5    6    7   | --  east pins
+                -- |  8    9   10   11   | --
+                -- | 12   13   14   15   | --
+                   +---------------------+
+                      |    |    |    |
+                    south pins (out when News = North)
+
+    News = North: 4 hears 0, 8 hears 4, 12 hears 8, and 0 hears the
+    first north pin. The result of 12 leaves on the first south pin.`,
+		Checked: "The three examples, then 2,000 random instructions that also read the NEWS flag, against sixteen model cells.",
+		Hint: `Store has to keep all sixteen flag results until NewsIn, also those
+of the cells that sat out. Until now a cell that sat out had no need
+to report its flag result to anybody.`,
+		Started: func() bool { return has[chipNews](newChip()) },
+		Check:   checkChipNews,
+	},
+	{
+		Key: "NEWS", Set: 4, Title: "the NEWS flag across chips",
+		Goal: "Connect the pins: one grid out of many chips.",
+		Explain: `One chip listens on its pins. Now connect the pins.
+
+The chips sit in a square, numbered row by row like the cells in a
+chip (GridCell in given.go). Sixteen chips make one seamless 16 by 16
+grid, and a cell cannot tell whether its neighbour is on its own chip.
+
+For every instruction: let every chip do its Store, then carry each
+chip's NewsOut to the chip next door and hand it over with NewsIn.
+All the Stores come first, because every cell's new NEWS flag depends
+on a neighbour's result in the same instruction.
+
+At the outer edge the grid wraps around: the west neighbour of
+column 0 is the last column of the same row.
+
+Thesis and choices. The thesis says the grid is carried on across
+chips by connecting the NEWS pins of adjacent chips, and that this
+does not involve the router. It says no more. Chosen here:
+
+  - The square and its numbering. The square is a matter of wiring,
+    not of where a chip stands. The real chips stood 32 to a board,
+    16 boards to a backplane, 8 backplanes in 4 racks, and that
+    packaging followed the router's cube: 5 of its 12 dimensions
+    were wired on a board, 4 on a backplane, 3 by cable. The grid
+    had to be laid over the same boards, with its wires crossing
+    to another board or backplane wherever two grid neighbours
+    stood apart. How, the thesis does not say.
+  - The wrap-around. The thesis says the grid was used for input and
+    output, so on the real machine the edge probably led to devices.
+    A wire from one edge of the grid to the other would also have
+    been its longest.`,
+		Build: `A change to Exec, so that the NEWS flag of every cell of the machine
+is right after every instruction, as seen through Flag(cell, 8).`,
+		Diagram: `The north-west corner of the 16 by 16 grid, with cell addresses:
+
+       chip 0         chip 1                 chip 3
+     0  1  2  3 | 16 17 18 19 |   ...   | 48 49 50 51
+     4  5  6  7 | 20 21 22 23 |         | 52 53 54 55
+     8  9 10 11 | 24 25 26 27 |         | 56 57 58 59
+    12 13 14 15 | 28 29 30 31 |         | 60 61 62 63
+    ------------+-------------+
+    64 65 66 67 | 80 81 82 83 |
+       chip 4         chip 5
+
+    across a chip edge, pin to pin:   east of 3 is 16
+                                      south of 12 is 64
+    around the outer edge:            west of 0 is 51
+                                      north of 0 is 204`,
+		Checked: "A random pattern on a 16 by 16 grid, listening in each of the four directions; then the same while no cell takes part.",
 		Started: func() bool {
 			m, ok := newMachine(4).(Machine)
 			if !ok {
